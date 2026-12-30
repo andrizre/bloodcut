@@ -1,0 +1,1855 @@
+/// BloodCut — aplikasi editing video berbahasa Blood di atas FFmpeg.
+///
+/// Alur mengikuti ffmpeg-skill (kajisho5/ffmpeg-skill): probe dulu,
+/// satu panggilan `edit` untuk semua keinginan, lalu file hasil dibuka
+/// lagi dan diukur (dimensi, durasi, SAR/DAR, warna, audio) sebelum
+/// dilaporkan. Sumber tidak pernah ditimpa; output yang sudah ada hanya
+/// diganti dengan `--overwrite`.
+namespace ffmpeg_blood_editor
+
+pub struct RunResult {
+    ok: bool = false,
+    stdout: str = "",
+    stderr: str = "",
+}
+
+pub struct Probe {
+    ok: bool = false,
+    duration: f64 = 0.0,
+    size_bytes: u64 = 0,
+    width: u64 = 0,
+    height: u64 = 0,
+    has_video: bool = false,
+    has_audio: bool = false,
+    vcodec: str = "",
+    acodec: str = "",
+    fps: str = "",
+    sar: str = "",
+    dar: str = "",
+    color: str = "",
+}
+
+pub struct InputSpec {
+    path: str = "",
+    from_s: f64 = -1.0,
+    to_s: f64 = -1.0,
+}
+
+pub struct EditOptions {
+    specs: Vec<InputSpec> = [],
+    output: str = "",
+    overwrite: bool = false,
+    dry_run: bool = false,
+    from_s: f64 = -1.0,
+    to_s: f64 = -1.0,
+    first_s: f64 = -1.0,
+    last_s: f64 = -1.0,
+    at_s: f64 = -1.0,
+    frame: str = "",
+    bars: bool = false,
+    size: str = "",
+    width: u64 = 0,
+    preset: str = "",
+    speed: f64 = 1.0,
+    mute: bool = false,
+    gain_db: f64 = 0.0,
+    has_gain: bool = false,
+    lufs: f64 = 0.0,
+    has_lufs: bool = false,
+    clean: bool = false,
+    no_pauses: bool = false,
+    title: str = "",
+    text: str = "",
+    captions: str = "",
+    logo: str = "",
+    logo_at: str = "bottom-right",
+    music: str = "",
+    music_volume: f64 = 0.25,
+    audio_replace: str = "",
+    fade: f64 = 0.0,
+    fade_in: f64 = 0.0,
+    fade_out: f64 = 0.0,
+    grayscale: bool = false,
+    brightness: f64 = 0.0,
+    has_brightness: bool = false,
+    contrast: f64 = 0.0,
+    has_contrast: bool = false,
+    saturation: f64 = 0.0,
+    has_saturation: bool = false,
+    flip: str = "",
+    rotate: u64 = 0,
+    fps: u64 = 0,
+    crf: u64 = 18,
+    smaller: bool = false,
+    max_mb: f64 = 0.0,
+    crossfade: f64 = 0.0,
+}
+
+pub struct ParseResult {
+    opts: EditOptions = EditOptions {},
+    error: str = "",
+}
+
+// ---------- util teks & angka ----------
+
+pub fn parse_time(s: str) -> f64 {
+    let t = s.trim()
+    if t.is_empty() {
+        return -1.0
+    }
+    let parts = t.split(":")
+    let total: f64 = 0.0
+    for p in parts {
+        let v = std.num.parse_f64(p.trim()) ?? -1.0
+        if v < 0.0 {
+            return -1.0
+        }
+        total = total * 60.0 + v
+    }
+    total
+}
+
+pub fn fmt_num(x: f64, decimals: u64) -> str {
+    let neg = x < 0.0
+    let a = if neg { 0.0 - x } else { x }
+    let scale = if decimals == 0 { 1.0 } else if decimals == 1 { 10.0 } else if decimals == 2 { 100.0 } else { 1000.0 }
+    let rounded = (a * scale + 0.5).to_u64()
+    let whole = rounded / scale.to_u64()
+    let frac = rounded % scale.to_u64()
+    let sign = if neg { "-" } else { "" }
+    if decimals == 0 {
+        return "$sign$whole"
+    }
+    let frac_s = "$frac"
+    let pad = if decimals == 2 && frac < 10 { "0" } else if decimals == 3 && frac < 10 { "00" } else if decimals == 3 && frac < 100 { "0" } else { "" }
+    "$sign$whole.$pad$frac_s"
+}
+
+pub fn fmt_dur(sec: f64) -> str {
+    if sec < 60.0 {
+        return "${fmt_num(sec, 1)} dtk"
+    }
+    let m = (sec / 60.0).to_u64()
+    let s = sec - m.to_f64() * 60.0
+    "${m}m ${fmt_num(s, 1)}dtk"
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    if n < 1024 {
+        return "$n B"
+    }
+    if n < 1048576 {
+        return "${fmt_num(n.to_f64() / 1024.0, 1)} KB"
+    }
+    "${fmt_num(n.to_f64() / 1048576.0, 1)} MB"
+}
+
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c >= 65 && c <= 90 {
+            out.push(std.text.from_scalar(c + 32))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+pub fn ext_of(path: str) -> str {
+    let idx = std.text.rfind(path, ".") ?? path.len()
+    if idx >= path.len() {
+        return ""
+    }
+    lower(path[idx + 1..path.len()].clone())
+}
+
+pub fn strip_percent(s: str) -> str {
+    let t = s.trim()
+    if t.ends_with("%") {
+        return t[0..t.len() - 1].clone()
+    }
+    if t.starts_with("+") {
+        return t[1..t.len()].clone()
+    }
+    t.clone()
+}
+
+pub fn parse_percent(s: str) -> f64 {
+    std.num.parse_f64(strip_percent(s)) ?? 9999.0
+}
+
+pub fn split_input_spec(raw: str) -> InputSpec {
+    let idx = std.text.rfind(raw, "@") ?? raw.len()
+    if idx == 0 || idx >= raw.len() - 1 {
+        return InputSpec { path: raw.clone() }
+    }
+    let tail = raw[idx + 1..raw.len()].clone()
+    let dash = std.text.find(tail, "-") ?? tail.len()
+    if dash == 0 || dash >= tail.len() - 1 {
+        return InputSpec { path: raw.clone() }
+    }
+    let a = parse_time(tail[0..dash].clone())
+    let b = parse_time(tail[dash + 1..tail.len()].clone())
+    if a < 0.0 || b <= a {
+        return InputSpec { path: raw.clone() }
+    }
+    InputSpec { path: raw[0..idx].clone(), from_s: a, to_s: b }
+}
+
+pub fn escape_drawtext(s: str) -> str {
+    let out = s.replace("\\", "\\\\")
+    let out2 = out.replace(":", "\\:")
+    let out3 = out2.replace("'", "\\'")
+    out3.replace("%", "\\%")
+}
+
+pub fn escape_filter_path(s: str) -> str {
+    let out = s.replace("\\", "/")
+    let out2 = out.replace(":", "\\:")
+    out2.replace("'", "\\'")
+}
+
+pub fn quote_arg(s: str) -> str {
+    let needs = s.is_empty() || s.contains(" ") || s.contains("'") || s.contains("\"") || s.contains("$") || s.contains(";") || s.contains("(") || s.contains(")") || s.contains("[") || s.contains("]") || s.contains(",")
+    if !needs {
+        return s.clone()
+    }
+    let inner = s.replace("'", "'\\''")
+    "'$inner'"
+}
+
+pub fn join_command(program: str, args: Vec<str>) -> str {
+    let parts: Vec<str> = [program.clone()]
+    for a in args {
+        parts.push(quote_arg(a))
+    }
+    std.text.join(parts, " ")
+}
+
+// ---------- menjalankan proses ----------
+
+pub fn run_capture(program: str, args: Vec<str>) -> RunResult needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => return RunResult { ok: false, stdout: output.stdout.clone(), stderr: output.stderr.clone() },
+        std.sys.IoError { .. } => return RunResult { ok: false, stdout: "", stderr: "tidak bisa menjalankan $program — pastikan FFmpeg terpasang dan ada di PATH" },
+    }
+    RunResult { ok: true, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}
+
+pub fn probe_file(path: str) -> Probe needs { std.sys.Process } {
+    let args: Vec<str> = [
+        "-v", "error",
+        "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_aspect_ratio,display_aspect_ratio,color_space,color_primaries,color_transfer",
+        "-of", "default=noprint_wrappers=1:nokey=0",
+        path.clone(),
+    ]
+    let r = run_capture("ffprobe", args)
+    let p = Probe {}
+    if !r.ok {
+        return p
+    }
+    p.ok = true
+    let cur_type = ""
+    let pending_codec = ""
+    for line in r.stdout.lines() {
+        let eq = std.text.find(line, "=") ?? line.len()
+        if eq >= line.len() {
+            continue
+        }
+        let key = line[0..eq].clone()
+        let val = line[eq + 1..line.len()].trim().clone()
+        if key == "codec_name" {
+            pending_codec = val.clone()
+        } else if key == "codec_type" {
+            cur_type = val.clone()
+            if val == "video" {
+                p.has_video = true
+                if p.vcodec.is_empty() {
+                    p.vcodec = pending_codec.clone()
+                }
+            }
+            if val == "audio" {
+                p.has_audio = true
+                if p.acodec.is_empty() {
+                    p.acodec = pending_codec.clone()
+                }
+            }
+        } else if key == "width" && p.width == 0 {
+            p.width = std.num.parse_u64(val) ?? 0
+        } else if key == "height" && p.height == 0 {
+            p.height = std.num.parse_u64(val) ?? 0
+        } else if key == "avg_frame_rate" && cur_type == "video" && p.fps.is_empty() {
+            p.fps = val.clone()
+        } else if key == "sample_aspect_ratio" && p.sar.is_empty() {
+            p.sar = val.clone()
+        } else if key == "display_aspect_ratio" && p.dar.is_empty() {
+            p.dar = val.clone()
+        } else if key == "color_space" && p.color.is_empty() && val != "unknown" {
+            p.color = val.clone()
+        } else if key == "duration" {
+            p.duration = std.num.parse_f64(val) ?? 0.0
+        } else if key == "size" {
+            p.size_bytes = std.num.parse_u64(val) ?? 0
+        }
+    }
+    p
+}
+
+pub fn probe_line(path: str, p: Probe) -> str {
+    let parts: Vec<str> = []
+    if p.has_video {
+        parts.push("${p.width}x${p.height}")
+    }
+    parts.push(fmt_dur(p.duration))
+    parts.push(fmt_bytes(p.size_bytes))
+    if p.has_video && !p.sar.is_empty() {
+        parts.push("SAR ${p.sar}")
+    }
+    if p.has_video && !p.color.is_empty() {
+        parts.push(p.color.clone())
+    }
+    if p.has_video && !p.vcodec.is_empty() {
+        parts.push("video ${p.vcodec}")
+    }
+    if p.has_audio {
+        parts.push("audio ${p.acodec}")
+    } else if p.has_video {
+        parts.push("tanpa audio")
+    }
+    "$path\n${std.text.join(parts, ", ")}"
+}
+
+pub fn probe_warnings(p: Probe) -> Vec<str> {
+    let w: Vec<str> = []
+    if p.has_video && !p.sar.is_empty() && p.sar != "1:1" && p.sar != "N/A" {
+        w.push("! SAR ${p.sar} (bukan 1:1) — tampilan bisa gepeng di TikTok/YouTube; edit dengan BloodCut memaksa setsar=1")
+    }
+    if p.color.contains("bt2020") {
+        w.push("! sumber HDR/bt2020 — BloodCut v1 belum tone-map; hasil bisa kemerahan, cek frame sebelum upload")
+    }
+    if p.has_video && p.width % 2 == 1 {
+        w.push("! lebar ganjil (${p.width}) — sebagian encoder menolak; BloodCut membulatkan ke genap")
+    }
+    if !p.has_audio {
+        w.push("! tidak ada audio")
+    }
+    w
+}
+
+// ---------- subtitle SRT: geser waktu mengikuti potongan & kecepatan ----------
+
+pub fn srt_time_to_sec(s: str) -> f64 {
+    let t = s.trim().replace(",", ".")
+    parse_time(t)
+}
+
+pub fn sec_to_srt_time(sec: f64) -> str {
+    let a = if sec < 0.0 { 0.0 } else { sec }
+    let h = (a / 3600.0).to_u64()
+    let m = ((a - h.to_f64() * 3600.0) / 60.0).to_u64()
+    let s = a - h.to_f64() * 3600.0 - m.to_f64() * 60.0
+    let hs = if h < 10 { "0$h" } else { "$h" }
+    let ms = if m < 10 { "0$m" } else { "$m" }
+    let ss = fmt_num(s, 3)
+    let ssp = if s < 10.0 { "0$ss" } else { ss.clone() }
+    "$hs:$ms:${ssp.replace(".", ",")}"
+}
+
+/// Geser semua cue SRT: waktu baru = (waktu lama - offset) / speed.
+/// Cue yang selesai sebelum offset dibuang.
+pub fn shift_srt(text: str, offset: f64, speed: f64) -> str {
+    let out = ""
+    let skip_block = false
+    for line in text.lines() {
+        if line.contains("-->") {
+            let parts = line.split("-->")
+            if parts.len() == 2 {
+                let a = srt_time_to_sec(parts[0])
+                let b = srt_time_to_sec(parts[1])
+                if b <= offset {
+                    skip_block = true
+                    continue
+                }
+                skip_block = false
+                let na = (a - offset) / speed
+                let nb = (b - offset) / speed
+                out.push("${sec_to_srt_time(na)} --> ${sec_to_srt_time(nb)}\n")
+                continue
+            }
+        }
+        if line.trim().is_empty() {
+            skip_block = false
+            out.push("\n")
+            continue
+        }
+        if skip_block {
+            continue
+        }
+        out.push("$line\n")
+    }
+    out
+}
+
+// ---------- parsing argumen edit ----------
+
+pub fn apply_preset(mut o: EditOptions) -> str {
+    if o.preset.is_empty() {
+        return ""
+    }
+    let p = lower(o.preset)
+    if p == "tiktok" || p == "shorts" || p == "reels" {
+        if o.frame.is_empty() {
+            o.frame = "9:16"
+        }
+        if !o.has_lufs {
+            o.lufs = -14.0
+            o.has_lufs = true
+        }
+        return ""
+    }
+    if p == "youtube" {
+        if o.frame.is_empty() {
+            o.frame = "16:9"
+        }
+        if !o.has_lufs {
+            o.lufs = -14.0
+            o.has_lufs = true
+        }
+        return ""
+    }
+    if p == "x" || p == "linkedin" {
+        if o.frame.is_empty() {
+            o.frame = "16:9"
+        }
+        if !o.has_lufs {
+            o.lufs = -16.0
+            o.has_lufs = true
+        }
+        return ""
+    }
+    "preset tidak dikenal: ${o.preset} (pilih tiktok, shorts, reels, youtube, x, linkedin)"
+}
+
+pub fn parse_edit_args(args: Vec<str>, start: u64) -> ParseResult {
+    let o = EditOptions {}
+    let i = start
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-o" || a == "--output" {
+            if i + 1 >= args.len() {
+                return ParseResult { opts: o, error: "$a butuh nilai" }
+            }
+            o.output = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--overwrite" {
+            o.overwrite = true
+            i += 1
+            continue
+        }
+        if a == "--dry-run" {
+            o.dry_run = true
+            i += 1
+            continue
+        }
+        if a == "--bars" {
+            o.bars = true
+            i += 1
+            continue
+        }
+        if a == "--mute" {
+            o.mute = true
+            i += 1
+            continue
+        }
+        if a == "--clean" {
+            o.clean = true
+            i += 1
+            continue
+        }
+        if a == "--no-pauses" {
+            o.no_pauses = true
+            i += 1
+            continue
+        }
+        if a == "--grayscale" {
+            o.grayscale = true
+            i += 1
+            continue
+        }
+        if a == "--smaller" {
+            o.smaller = true
+            i += 1
+            continue
+        }
+        if a.starts_with("--") {
+            if i + 1 >= args.len() {
+                return ParseResult { opts: o, error: "$a butuh nilai" }
+            }
+            let v = args[i + 1].clone()
+            let bad = ""
+            if a == "--from" {
+                o.from_s = parse_time(v)
+                if o.from_s < 0.0 { bad = "--from tidak valid: $v" }
+            } else if a == "--to" {
+                o.to_s = parse_time(v)
+                if o.to_s < 0.0 { bad = "--to tidak valid: $v" }
+            } else if a == "--first" {
+                o.first_s = parse_time(v)
+                if o.first_s <= 0.0 { bad = "--first tidak valid: $v" }
+            } else if a == "--last" {
+                o.last_s = parse_time(v)
+                if o.last_s <= 0.0 { bad = "--last tidak valid: $v" }
+            } else if a == "--at" {
+                o.at_s = parse_time(v)
+                if o.at_s < 0.0 { bad = "--at tidak valid: $v" }
+            } else if a == "--frame" {
+                o.frame = v.clone()
+            } else if a == "--size" {
+                o.size = v.clone()
+            } else if a == "--width" {
+                o.width = std.num.parse_u64(v) ?? 0
+                if o.width == 0 { bad = "--width tidak valid: $v" }
+            } else if a == "--for" {
+                o.preset = v.clone()
+            } else if a == "--speed" {
+                o.speed = std.num.parse_f64(v) ?? 0.0
+                if o.speed <= 0.0 || o.speed > 8.0 { bad = "--speed harus 0.1 sampai 8: $v" }
+            } else if a == "--gain" {
+                o.gain_db = std.num.parse_f64(v) ?? 9999.0
+                o.has_gain = true
+                if o.gain_db > 60.0 || o.gain_db < -60.0 { bad = "--gain tidak valid: $v" }
+            } else if a == "--lufs" {
+                o.lufs = std.num.parse_f64(v) ?? 9999.0
+                o.has_lufs = true
+                if o.lufs > 0.0 || o.lufs < -40.0 { bad = "--lufs tidak valid: $v (contoh -14)" }
+            } else if a == "--title" {
+                o.title = v.clone()
+            } else if a == "--text" {
+                o.text = v.clone()
+            } else if a == "--captions" {
+                o.captions = v.clone()
+            } else if a == "--logo" {
+                o.logo = v.clone()
+            } else if a == "--logo-at" {
+                o.logo_at = v.clone()
+            } else if a == "--music" {
+                o.music = v.clone()
+            } else if a == "--music-volume" {
+                o.music_volume = std.num.parse_f64(v) ?? -1.0
+                if o.music_volume < 0.0 || o.music_volume > 1.0 { bad = "--music-volume harus 0 sampai 1: $v" }
+            } else if a == "--audio" {
+                o.audio_replace = v.clone()
+            } else if a == "--fade" {
+                o.fade = parse_time(v)
+                if o.fade <= 0.0 { bad = "--fade tidak valid: $v" }
+            } else if a == "--fade-in" {
+                o.fade_in = parse_time(v)
+                if o.fade_in <= 0.0 { bad = "--fade-in tidak valid: $v" }
+            } else if a == "--fade-out" {
+                o.fade_out = parse_time(v)
+                if o.fade_out <= 0.0 { bad = "--fade-out tidak valid: $v" }
+            } else if a == "--brightness" {
+                o.brightness = parse_percent(v)
+                o.has_brightness = true
+                if o.brightness > 100.0 || o.brightness < -100.0 { bad = "--brightness tidak valid: $v" }
+            } else if a == "--contrast" {
+                o.contrast = parse_percent(v)
+                o.has_contrast = true
+                if o.contrast > 200.0 || o.contrast < -100.0 { bad = "--contrast tidak valid: $v" }
+            } else if a == "--saturation" {
+                o.saturation = parse_percent(v)
+                o.has_saturation = true
+                if o.saturation > 200.0 || o.saturation < -100.0 { bad = "--saturation tidak valid: $v" }
+            } else if a == "--flip" {
+                o.flip = lower(v)
+                if o.flip != "h" && o.flip != "v" { bad = "--flip pilih h atau v" }
+            } else if a == "--rotate" {
+                o.rotate = std.num.parse_u64(v) ?? 999
+                if o.rotate != 90 && o.rotate != 180 && o.rotate != 270 { bad = "--rotate pilih 90, 180, atau 270" }
+            } else if a == "--fps" {
+                o.fps = std.num.parse_u64(v) ?? 0
+                if o.fps == 0 || o.fps > 120 { bad = "--fps tidak valid: $v" }
+            } else if a == "--crf" {
+                o.crf = std.num.parse_u64(v) ?? 999
+                if o.crf > 51 { bad = "--crf harus 0 sampai 51" }
+            } else if a == "--max-mb" {
+                o.max_mb = std.num.parse_f64(v) ?? 0.0
+                if o.max_mb <= 0.0 { bad = "--max-mb tidak valid: $v" }
+            } else if a == "--crossfade" {
+                o.crossfade = parse_time(v)
+                if o.crossfade <= 0.0 { bad = "--crossfade tidak valid: $v" }
+            } else {
+                return ParseResult { opts: o, error: "opsi tidak dikenal: $a (lihat bloodcut edit --help)" }
+            }
+            if !bad.is_empty() {
+                return ParseResult { opts: o, error: bad.clone() }
+            }
+            i += 2
+            continue
+        }
+        o.specs.push(split_input_spec(a))
+        i += 1
+    }
+    let perr = apply_preset(mut o)
+    if !perr.is_empty() {
+        return ParseResult { opts: o, error: perr.clone() }
+    }
+    if o.specs.is_empty() {
+        return ParseResult { opts: o, error: "tidak ada file input" }
+    }
+    if o.output.is_empty() {
+        return ParseResult { opts: o, error: "output wajib: -o hasil.mp4" }
+    }
+    for spec in o.specs {
+        if spec.path == o.output {
+            return ParseResult { opts: o, error: "output sama dengan input — sumber tidak ditimpa, pilih nama lain" }
+        }
+    }
+    if o.specs.len() > 1 && (o.from_s >= 0.0 || o.to_s >= 0.0 || o.first_s > 0.0 || o.last_s > 0.0) {
+        return ParseResult { opts: o, error: "gabung banyak klip: potong tiap klip dengan a.mp4@5-12, bukan --from/--to global" }
+    }
+    if o.specs.len() > 1 && !o.captions.is_empty() {
+        return ParseResult { opts: o, error: "--captions belum mendukung gabung banyak klip di v1" }
+    }
+    if !o.frame.is_empty() && o.frame != "9:16" && o.frame != "1:1" && o.frame != "4:5" && o.frame != "16:9" {
+        return ParseResult { opts: o, error: "--frame pilih 9:16, 1:1, 4:5, atau 16:9" }
+    }
+    ParseResult { opts: o, error: "" }
+}
+
+// ---------- dimensi & filter ----------
+
+pub fn frame_dims(frame: str) -> (u64, u64) {
+    if frame == "9:16" {
+        return (1080, 1920)
+    }
+    if frame == "1:1" {
+        return (1080, 1080)
+    }
+    if frame == "4:5" {
+        return (1080, 1350)
+    }
+    if frame == "16:9" {
+        return (1920, 1080)
+    }
+    (0, 0)
+}
+
+pub fn frame_ratio(frame: str) -> (f64, f64) {
+    if frame == "9:16" {
+        return (9.0, 16.0)
+    }
+    if frame == "1:1" {
+        return (1.0, 1.0)
+    }
+    if frame == "4:5" {
+        return (4.0, 5.0)
+    }
+    (16.0, 9.0)
+}
+
+pub fn even(n: u64) -> u64 {
+    if n % 2 == 1 {
+        return n + 1
+    }
+    n
+}
+
+pub fn size_filter(size: str) -> str {
+    let s = lower(size.trim())
+    if s.ends_with("p") {
+        let h = std.num.parse_u64(s[0..s.len() - 1].clone()) ?? 0
+        if h > 0 {
+            return "scale=-2:$h"
+        }
+        return ""
+    }
+    if s.ends_with("%") {
+        let p = std.num.parse_f64(s[0..s.len() - 1].clone()) ?? 0.0
+        if p > 0.0 {
+            let f = fmt_num(p / 100.0, 3)
+            return "scale=trunc(iw*$f/2)*2:-2"
+        }
+        return ""
+    }
+    let parts = s.split("x")
+    if parts.len() == 2 {
+        let w = std.num.parse_u64(parts[0].trim()) ?? 0
+        let h = std.num.parse_u64(parts[1].trim()) ?? 0
+        if w > 0 && h > 0 {
+            return "scale=${even(w)}:${even(h)}"
+        }
+    }
+    ""
+}
+
+pub fn input_range(o: EditOptions, spec: InputSpec, p: Probe) -> (f64, f64) {
+    let start: f64 = 0.0
+    let dur = p.duration
+    if spec.from_s >= 0.0 {
+        start = spec.from_s
+        if spec.to_s > spec.from_s {
+            dur = spec.to_s - spec.from_s
+        } else if p.duration > start {
+            dur = p.duration - start
+        }
+        return (start, dur)
+    }
+    if o.specs.len() == 1 {
+        if o.from_s >= 0.0 {
+            start = o.from_s
+        }
+        if o.to_s > start {
+            dur = o.to_s - start
+        } else if p.duration > start {
+            dur = p.duration - start
+        }
+        if o.first_s > 0.0 && o.first_s < dur {
+            dur = o.first_s
+        }
+        if o.last_s > 0.0 && p.duration > o.last_s {
+            start = p.duration - o.last_s
+            dur = o.last_s
+        }
+    }
+    (start, dur)
+}
+
+pub fn output_duration(o: EditOptions, probes: Vec<Probe>) -> f64 {
+    let total: f64 = 0.0
+    for idx in 0..o.specs.len() {
+        let (_, d) = input_range(o, o.specs[idx], probes[idx])
+        total += d
+    }
+    if o.crossfade > 0.0 && o.specs.len() > 1 {
+        total -= o.crossfade * (o.specs.len() - 1).to_f64()
+    }
+    if total < 0.0 {
+        total = 0.0
+    }
+    total / o.speed
+}
+
+pub fn font_path() -> str {
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+}
+
+pub fn drawtext_filter(text: str, y_expr: str, enable: str) -> str {
+    let t = escape_drawtext(text)
+    let base = "drawtext=fontfile=${font_path()}:text='$t':fontsize=h/18:fontcolor=white:borderw=3:bordercolor=black@0.8:x=(w-text_w)/2:y=$y_expr"
+    if enable.is_empty() {
+        return base.clone()
+    }
+    "$base:enable='$enable'"
+}
+
+/// Filter video untuk keinginan global. `include_frame` false saat gabung
+/// (tiap klip sudah dinormalkan ke kanvas yang sama).
+pub fn video_wishes(o: EditOptions, out_dur: f64, include_frame: bool, captions_path: str) -> Vec<str> {
+    let f: Vec<str> = []
+    if o.speed != 1.0 {
+        f.push("setpts=PTS/${fmt_num(o.speed, 3)}")
+    }
+    if o.flip == "h" {
+        f.push("hflip")
+    }
+    if o.flip == "v" {
+        f.push("vflip")
+    }
+    if o.rotate == 90 {
+        f.push("transpose=1")
+    }
+    if o.rotate == 270 {
+        f.push("transpose=2")
+    }
+    if o.rotate == 180 {
+        f.push("hflip")
+        f.push("vflip")
+    }
+    if include_frame && !o.frame.is_empty() {
+        let (tw, th) = frame_dims(o.frame)
+        if o.bars {
+            f.push("scale=$tw:$th:force_original_aspect_ratio=decrease")
+            f.push("pad=$tw:$th:(ow-iw)/2:(oh-ih)/2")
+        } else {
+            let (rw, rh) = frame_ratio(o.frame)
+            f.push("crop='min(iw,ih*${fmt_num(rw, 0)}/${fmt_num(rh, 0)})':'min(ih,iw*${fmt_num(rh, 0)}/${fmt_num(rw, 0)})'")
+            f.push("scale=$tw:$th")
+        }
+    }
+    if include_frame && !o.size.is_empty() {
+        let sf = size_filter(o.size)
+        if !sf.is_empty() {
+            f.push(sf.clone())
+        }
+    }
+    if include_frame && o.width > 0 {
+        f.push("scale=${even(o.width)}:-2")
+    }
+    if include_frame && o.smaller && o.size.is_empty() && o.frame.is_empty() {
+        f.push("scale=-2:720")
+    }
+    if o.fps > 0 {
+        f.push("fps=${o.fps}")
+    }
+    if o.grayscale {
+        f.push("hue=s=0")
+    }
+    if o.has_brightness || o.has_contrast || o.has_saturation {
+        let b = if o.has_brightness { o.brightness / 100.0 } else { 0.0 }
+        let c = if o.has_contrast { 1.0 + o.contrast / 100.0 } else { 1.0 }
+        let s = if o.has_saturation { 1.0 + o.saturation / 100.0 } else { 1.0 }
+        f.push("eq=brightness=${fmt_num(b, 3)}:contrast=${fmt_num(c, 3)}:saturation=${fmt_num(s, 3)}")
+    }
+    if !captions_path.is_empty() {
+        f.push("subtitles='${escape_filter_path(captions_path)}':force_style='FontSize=16,Alignment=2,MarginV=64,BorderStyle=1,Outline=2'")
+    }
+    if !o.title.is_empty() {
+        f.push(drawtext_filter(o.title, "h*0.14", "between(t,0,3)"))
+    }
+    if !o.text.is_empty() {
+        let spec = split_input_spec(o.text)
+        if spec.from_s >= 0.0 {
+            f.push(drawtext_filter(spec.path, "h*0.85", "between(t,${fmt_num(spec.from_s, 2)},${fmt_num(spec.to_s, 2)})"))
+        } else {
+            f.push(drawtext_filter(o.text, "h*0.85", ""))
+        }
+    }
+    let fin = if o.fade_in > 0.0 { o.fade_in } else { o.fade }
+    let fout = if o.fade_out > 0.0 { o.fade_out } else { o.fade }
+    if fin > 0.0 {
+        f.push("fade=t=in:st=0:d=${fmt_num(fin, 2)}")
+    }
+    if fout > 0.0 && out_dur > fout {
+        f.push("fade=t=out:st=${fmt_num(out_dur - fout, 2)}:d=${fmt_num(fout, 2)}")
+    }
+    f.push("format=yuv420p")
+    f.push("setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+    f.push("setsar=1")
+    f
+}
+
+pub fn audio_wishes(o: EditOptions, out_dur: f64) -> Vec<str> {
+    let f: Vec<str> = []
+    if o.speed != 1.0 {
+        f.push("atempo=${fmt_num(o.speed, 3)}")
+    }
+    if o.clean {
+        f.push("highpass=f=80")
+        f.push("afftdn=nf=-25")
+    }
+    if o.has_gain {
+        f.push("volume=${fmt_num(o.gain_db, 1)}dB")
+    }
+    if o.has_lufs {
+        f.push("loudnorm=I=${fmt_num(o.lufs, 1)}:TP=-1:LRA=11")
+    }
+    let fin = if o.fade_in > 0.0 { o.fade_in } else { o.fade }
+    let fout = if o.fade_out > 0.0 { o.fade_out } else { o.fade }
+    if fin > 0.0 {
+        f.push("afade=t=in:st=0:d=${fmt_num(fin, 2)}")
+    }
+    if fout > 0.0 && out_dur > fout {
+        f.push("afade=t=out:st=${fmt_num(out_dur - fout, 2)}:d=${fmt_num(fout, 2)}")
+    }
+    f.push("aresample=48000")
+    f
+}
+
+// ---------- menyusun perintah ffmpeg ----------
+
+pub fn is_image_ext(e: str) -> bool {
+    e == "jpg" || e == "jpeg" || e == "png" || e == "webp" || e == "bmp"
+}
+
+pub fn is_audio_ext(e: str) -> bool {
+    e == "mp3" || e == "m4a" || e == "wav" || e == "aac" || e == "ogg"
+}
+
+/// Susun argumen ffmpeg lengkap. Fungsi murni: bisa diuji tanpa menjalankan
+/// ffmpeg, dan dipakai `--dry-run`.
+pub fn build_edit_args(o: EditOptions, probes: Vec<Probe>, captions_path: str) -> Vec<str> {
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y"]
+    let out_ext = ext_of(o.output)
+    let out_dur = output_duration(o, probes)
+    let n = o.specs.len()
+
+    // Input utama, dengan seek di sisi input (akurat saat re-encode dan
+    // fade tidak menghitamkan segmen).
+    for idx in 0..n {
+        let spec = o.specs[idx]
+        let (start, dur) = input_range(o, spec, probes[idx])
+        if is_image_ext(ext_of(spec.path)) && !is_image_ext(out_ext) {
+            args.push("-loop")
+            args.push("1")
+            if dur > 0.0 && dur < 3600.0 {
+                args.push("-t")
+                args.push(fmt_num(dur, 3))
+            }
+        } else {
+            let seek = if o.at_s >= 0.0 && n == 1 { o.at_s } else { start }
+            if seek > 0.0 {
+                args.push("-ss")
+                args.push(fmt_num(seek, 3))
+            }
+            if n == 1 && o.at_s < 0.0 && dur > 0.0 && (o.to_s > 0.0 || o.first_s > 0.0 || o.last_s > 0.0 || spec.to_s > 0.0) {
+                args.push("-t")
+                args.push(fmt_num(dur, 3))
+            }
+            if n > 1 && dur > 0.0 && spec.to_s > 0.0 {
+                args.push("-t")
+                args.push(fmt_num(dur, 3))
+            }
+        }
+        args.push("-i")
+        args.push(spec.path.clone())
+    }
+    let logo_idx: u64 = 0
+    let music_idx: u64 = 0
+    let replace_idx: u64 = 0
+    let next_idx = n
+    if !o.logo.is_empty() {
+        logo_idx = next_idx
+        next_idx += 1
+        args.push("-i")
+        args.push(o.logo.clone())
+    }
+    if !o.music.is_empty() {
+        music_idx = next_idx
+        next_idx += 1
+        args.push("-stream_loop")
+        args.push("-1")
+        args.push("-i")
+        args.push(o.music.clone())
+    }
+    if !o.audio_replace.is_empty() {
+        replace_idx = next_idx
+        next_idx += 1
+        args.push("-i")
+        args.push(o.audio_replace.clone())
+    }
+
+    let any_audio = false
+    let all_audio = true
+    for p in probes {
+        if p.has_audio {
+            any_audio = true
+        } else {
+            all_audio = false
+        }
+    }
+    let want_audio = !o.mute && !is_image_ext(out_ext) && out_ext != "gif" && (any_audio || !o.music.is_empty() || !o.audio_replace.is_empty())
+
+    // Kanvas gabungan.
+    let (tw, th) = frame_dims(o.frame)
+    if tw == 0 && !o.size.is_empty() {
+        let parts = lower(o.size).split("x")
+        if parts.len() == 2 {
+            tw = even(std.num.parse_u64(parts[0].trim()) ?? 0)
+            th = even(std.num.parse_u64(parts[1].trim()) ?? 0)
+        }
+    }
+    if tw == 0 && probes.len() > 0 && probes[0].width > 0 {
+        tw = even(probes[0].width)
+        th = even(probes[0].height)
+    }
+    if tw == 0 {
+        tw = 1080
+        th = 1920
+    }
+
+    let vfilters = video_wishes(o, out_dur, n == 1, captions_path)
+    let afilters = audio_wishes(o, out_dur)
+    let complex = n > 1 || !o.logo.is_empty() || !o.music.is_empty() || !o.audio_replace.is_empty() || out_ext == "gif"
+
+    if !complex {
+        if is_audio_ext(out_ext) {
+            args.push("-vn")
+            if afilters.len() > 0 {
+                args.push("-af")
+                args.push(std.text.join(afilters, ","))
+            }
+        } else {
+            args.push("-vf")
+            args.push(std.text.join(vfilters, ","))
+            if want_audio {
+                args.push("-af")
+                args.push(std.text.join(afilters, ","))
+            } else {
+                args.push("-an")
+            }
+        }
+    } else {
+        let graph: Vec<str> = []
+        let vlabel = ""
+        let alabel = ""
+        if n == 1 {
+            graph.push("[0:v]${std.text.join(vfilters, ",")}[vbase]")
+            vlabel = "vbase"
+            if want_audio && o.audio_replace.is_empty() && probes[0].has_audio {
+                graph.push("[0:a]${std.text.join(afilters, ",")}[abase]")
+                alabel = "abase"
+            }
+        } else {
+            for idx in 0..n {
+                if !o.frame.is_empty() && !o.bars {
+                    graph.push("[$idx:v]scale=$tw:$th:force_original_aspect_ratio=increase,crop=$tw:$th,fps=30,format=yuv420p,setsar=1[v$idx]")
+                } else {
+                    graph.push("[$idx:v]scale=$tw:$th:force_original_aspect_ratio=decrease,pad=$tw:$th:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[v$idx]")
+                }
+                if want_audio && all_audio && o.audio_replace.is_empty() {
+                    graph.push("[$idx:a]aresample=48000[a$idx]")
+                }
+            }
+            if o.crossfade > 0.0 {
+                let cur_v = "v0"
+                let cur_a = "a0"
+                let elapsed: f64 = 0.0
+                for idx in 1..n {
+                    let (_, dprev) = input_range(o, o.specs[idx - 1], probes[idx - 1])
+                    elapsed += dprev
+                    let offset = elapsed - o.crossfade * idx.to_f64()
+                    graph.push("[$cur_v][v$idx]xfade=transition=fade:duration=${fmt_num(o.crossfade, 2)}:offset=${fmt_num(offset, 3)}[vx$idx]")
+                    cur_v = "vx$idx"
+                    if want_audio && all_audio && o.audio_replace.is_empty() {
+                        graph.push("[$cur_a][a$idx]acrossfade=d=${fmt_num(o.crossfade, 2)}[ax$idx]")
+                        cur_a = "ax$idx"
+                    }
+                }
+                let extra_v = video_wishes(o, out_dur, false, "")
+                graph.push("[$cur_v]${std.text.join(extra_v, ",")}[vbase]")
+                vlabel = "vbase"
+                if want_audio && all_audio && o.audio_replace.is_empty() {
+                    graph.push("[$cur_a]${std.text.join(afilters, ",")}[abase]")
+                    alabel = "abase"
+                }
+            } else {
+                let concat_in = ""
+                for idx in 0..n {
+                    if want_audio && all_audio && o.audio_replace.is_empty() {
+                        concat_in.push("[v$idx][a$idx]")
+                    } else {
+                        concat_in.push("[v$idx]")
+                    }
+                }
+                if want_audio && all_audio && o.audio_replace.is_empty() {
+                    graph.push("${concat_in}concat=n=$n:v=1:a=1[vcat][acat]")
+                    alabel = "acat"
+                } else {
+                    graph.push("${concat_in}concat=n=$n:v=1:a=0[vcat]")
+                }
+                let extra_v = video_wishes(o, out_dur, false, "")
+                graph.push("[vcat]${std.text.join(extra_v, ",")}[vbase]")
+                vlabel = "vbase"
+                if alabel == "acat" {
+                    graph.push("[acat]${std.text.join(afilters, ",")}[abase]")
+                    alabel = "abase"
+                }
+            }
+        }
+        if !o.logo.is_empty() && !is_audio_ext(out_ext) {
+            let logo_w = tw / 5
+            let pos = if o.logo_at == "bottom-left" { "24:H-h-24" } else if o.logo_at == "top-right" { "W-w-24:24" } else if o.logo_at == "top-left" { "24:24" } else { "W-w-24:H-h-24" }
+            graph.push("[$logo_idx:v]scale=$logo_w:-1[logo]")
+            graph.push("[$vlabel][logo]overlay=$pos[vlogo]")
+            vlabel = "vlogo"
+        }
+        if !o.audio_replace.is_empty() && want_audio {
+            graph.push("[$replace_idx:a]${std.text.join(afilters, ",")}[abase]")
+            alabel = "abase"
+        }
+        if !o.music.is_empty() && want_audio {
+            if alabel.is_empty() {
+                graph.push("[$music_idx:a]volume=${fmt_num(o.music_volume, 2)},aresample=48000[abase]")
+                alabel = "abase"
+            } else {
+                graph.push("[$music_idx:a]volume=${fmt_num(o.music_volume, 2)},aresample=48000[amusic]")
+                graph.push("[$alabel][amusic]amix=inputs=2:duration=first:dropout_transition=0[amix]")
+                alabel = "amix"
+            }
+        }
+        if out_ext == "gif" {
+            let gif_fps = if o.fps > 0 { o.fps } else { 12 }
+            graph.push("[$vlabel]fps=$gif_fps,scale=540:-1:flags=lanczos,split[ga][gb]")
+            graph.push("[ga]palettegen[gp]")
+            graph.push("[gb][gp]paletteuse[vfinal]")
+            vlabel = "vfinal"
+        }
+        args.push("-filter_complex")
+        args.push(std.text.join(graph, ";"))
+        if !is_audio_ext(out_ext) {
+            args.push("-map")
+            args.push("[$vlabel]")
+        }
+        if want_audio && !alabel.is_empty() {
+            args.push("-map")
+            args.push("[$alabel]")
+            args.push("-shortest")
+        } else if !is_audio_ext(out_ext) {
+            args.push("-an")
+        }
+    }
+
+    // Encoding.
+    if is_image_ext(out_ext) {
+        args.push("-frames:v")
+        args.push("1")
+    } else if out_ext == "gif" {
+        args.push("-loop")
+        args.push("0")
+    } else if is_audio_ext(out_ext) {
+        if out_ext == "mp3" {
+            args.push("-c:a")
+            args.push("libmp3lame")
+            args.push("-b:a")
+            args.push("192k")
+        } else if out_ext == "wav" {
+            args.push("-c:a")
+            args.push("pcm_s16le")
+        } else {
+            args.push("-c:a")
+            args.push("aac")
+            args.push("-b:a")
+            args.push("192k")
+        }
+    } else {
+        if out_ext == "webm" {
+            args.push("-c:v")
+            args.push("libvpx-vp9")
+            args.push("-b:v")
+            args.push("0")
+            args.push("-crf")
+            args.push("${o.crf + 12}")
+        } else {
+            args.push("-c:v")
+            args.push("libx264")
+            args.push("-preset")
+            args.push("medium")
+            let crf = if o.smaller && o.crf == 18 { 28 } else { o.crf }
+            args.push("-crf")
+            args.push("$crf")
+        }
+        if o.max_mb > 0.0 && out_dur > 0.0 {
+            let kbps = (o.max_mb * 8192.0 / out_dur) - 160.0
+            if kbps > 100.0 {
+                args.push("-maxrate")
+                args.push("${kbps.to_u64()}k")
+                args.push("-bufsize")
+                args.push("${(kbps * 2.0).to_u64()}k")
+            }
+        }
+        args.push("-pix_fmt")
+        args.push("yuv420p")
+        args.push("-colorspace")
+        args.push("bt709")
+        args.push("-color_primaries")
+        args.push("bt709")
+        args.push("-color_trc")
+        args.push("bt709")
+        if want_audio {
+            args.push("-c:a")
+            args.push("aac")
+            args.push("-b:a")
+            args.push("160k")
+            args.push("-ar")
+            args.push("48000")
+        }
+        if out_ext == "mp4" || out_ext == "mov" || out_ext == "m4v" {
+            args.push("-movflags")
+            args.push("+faststart")
+        }
+    }
+    args.push(o.output.clone())
+    args
+}
+
+/// Segmen yang dipertahankan dari keluaran silencedetect ffmpeg.
+/// Waktu relatif terhadap awal rentang; durasi rentang membatasi ujungnya.
+pub fn keep_segments(silence_log: str, range_dur: f64) -> Vec<(f64, f64)> {
+    let silences: Vec<(f64, f64)> = []
+    let open_start: f64 = -1.0
+    for line in silence_log.lines() {
+        if line.contains("silence_start:") {
+            let idx = std.text.find(line, "silence_start:") ?? 0
+            open_start = std.num.parse_f64(line[idx + 14..line.len()].trim()) ?? -1.0
+        } else if line.contains("silence_end:") && open_start >= 0.0 {
+            let idx = std.text.find(line, "silence_end:") ?? 0
+            let rest = line[idx + 12..line.len()].clone()
+            let bar = std.text.find(rest, "|") ?? rest.len()
+            let end = std.num.parse_f64(rest[0..bar].trim()) ?? -1.0
+            if end > open_start {
+                silences.push((open_start, end))
+            }
+            open_start = -1.0
+        }
+    }
+    if open_start >= 0.0 && range_dur > open_start {
+        silences.push((open_start, range_dur))
+    }
+    let keep: Vec<(f64, f64)> = []
+    let cursor: f64 = 0.0
+    for (a, b) in silences {
+        if a > cursor + 0.05 {
+            keep.push((cursor, a))
+        }
+        if b > cursor {
+            cursor = b
+        }
+    }
+    if range_dur > cursor + 0.05 {
+        keep.push((cursor, range_dur))
+    }
+    keep
+}
+
+pub fn clone_probe(p: Probe) -> Probe {
+    Probe {
+        ok: p.ok,
+        duration: p.duration,
+        size_bytes: p.size_bytes,
+        width: p.width,
+        height: p.height,
+        has_video: p.has_video,
+        has_audio: p.has_audio,
+        vcodec: p.vcodec.clone(),
+        acodec: p.acodec.clone(),
+        fps: p.fps.clone(),
+        sar: p.sar.clone(),
+        dar: p.dar.clone(),
+        color: p.color.clone(),
+    }
+}
+
+// ---------- perintah ----------
+
+pub fn print_out(s: str) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis ke stdout") }
+}
+
+pub fn print_err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+pub fn help_text() -> str {
+    let h = ""
+    h.push("BloodCut — editor video berbahasa Blood di atas FFmpeg\n")
+    h.push("Alur: probe -> satu edit untuk semua keinginan -> hasil diukur lagi.\n\n")
+    h.push("Perintah:\n")
+    h.push("  bloodcut probe FILE              ukuran, durasi, SAR, warna, audio\n")
+    h.push("  bloodcut check FILE              probe + peringatan kesiapan upload\n")
+    h.push("  bloodcut doctor                  cek ffmpeg/ffprobe/filter/font\n")
+    h.push("  bloodcut edit IN... -o OUT [keinginan]\n")
+    h.push("  bloodcut look IN -o kontak.jpg   lembar kontak 12 momen\n")
+    h.push("  bloodcut reverse IN -o OUT       putar balik (klip pendek)\n")
+    h.push("  bloodcut loop IN -o OUT --times 3\n")
+    h.push("  bloodcut grid A B C D -o OUT --cols 2\n")
+    h.push("  bloodcut redact IN -o OUT --x 300 --y 400 --w 200 --h 80\n\n")
+    h.push("Keinginan edit (satu panggilan, urutan bebas):\n")
+    h.push("  potong     --from 0:10 --to 0:40 | --first 15 | --last 5 | klip.mp4@5-12\n")
+    h.push("  gabung     edit a.mp4 b.mp4@5-12 -o out.mp4 [--crossfade 1]\n")
+    h.push("  bentuk     --frame 9:16|1:1|4:5|16:9 [--bars] | --size 1280x720|720p|50% | --width 720\n")
+    h.push("  platform   --for tiktok|shorts|reels|youtube|x|linkedin\n")
+    h.push("  teks       --title \"Judul\" (3 dtk pertama) | --text \"ANNA@1-4\" | --captions subs.srt | --logo logo.png\n")
+    h.push("  suara      --lufs -14 | --gain 6 | --clean | --no-pauses | --mute | --music lagu.mp3 | --audio baru.wav\n")
+    h.push("  waktu      --speed 2 | --fade 1 | --fade-in 1 | --fade-out 1 | --fps 24\n")
+    h.push("  gambar     --grayscale | --brightness +10% | --contrast +10% | --saturation -20% | --flip h | --rotate 90\n")
+    h.push("  ukuran     --smaller | --max-mb 10 | --crf 18\n")
+    h.push("  lain       -o frame.jpg --at 4 | -o klip.gif | -o suara.mp3 | --dry-run | --overwrite\n\n")
+    h.push("Contoh:\n")
+    h.push("  bloodcut edit talk.mp4 -o short.mp4 --from 0:10 --to 0:40 --frame 9:16 --captions subs.srt --lufs -14\n")
+    h.push("  bloodcut edit a.mp4 b.mp4 -o gabung.mp4 --for shorts --title \"Say what should change\"\n")
+    h
+}
+
+pub fn cmd_probe(path: str, with_warnings: bool) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let p = probe_file(path)
+    if !p.ok {
+        print_err("tidak bisa membaca $path — file ada dan formatnya didukung ffprobe?")
+        return 1
+    }
+    print_out("${probe_line(path, p)}\n")
+    if with_warnings {
+        let w = probe_warnings(p)
+        if w.is_empty() {
+            print_out("cek: lolos, tidak ada peringatan\n")
+        }
+        for line in w {
+            print_out("$line\n")
+        }
+    }
+    0
+}
+
+pub fn cmd_doctor() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let ok = true
+    let ff = run_capture("ffmpeg", ["-version"])
+    if ff.ok {
+        let lines = ff.stdout.lines()
+        print_out("${lines[0]}\n")
+    } else {
+        print_err("! ffmpeg tidak ditemukan di PATH")
+        ok = false
+    }
+    let fp = run_capture("ffprobe", ["-version"])
+    if fp.ok {
+        let lines = fp.stdout.lines()
+        print_out("${lines[0]}\n")
+    } else {
+        print_err("! ffprobe tidak ditemukan di PATH")
+        ok = false
+    }
+    let filters = run_capture("ffmpeg", ["-hide_banner", "-filters"])
+    for name in ["drawtext", "subtitles", "loudnorm", "xfade", "afftdn"] {
+        if filters.stdout.contains(" $name ") || filters.stdout.contains(" $name\n") {
+            print_out("filter $name: ada\n")
+        } else {
+            print_out("! filter $name: tidak ada\n")
+            ok = false
+        }
+    }
+    let enc = run_capture("ffmpeg", ["-hide_banner", "-encoders"])
+    for name in ["libx264", "aac", "libmp3lame"] {
+        if enc.stdout.contains(name) {
+            print_out("encoder $name: ada\n")
+        } else {
+            print_out("! encoder $name: tidak ada\n")
+            ok = false
+        }
+    }
+    let font_ok = std.sys.Fs.exists(font_path()) catch { std.sys.IoError { .. } => false }
+    if font_ok {
+        print_out("font judul: ${font_path()}\n")
+    } else {
+        print_out("! font judul tidak ada di ${font_path()} — --title/--text akan gagal\n")
+    }
+    if ok {
+        print_out("doctor: siap\n")
+        return 0
+    }
+    print_out("doctor: ada yang kurang (lihat ! di atas)\n")
+    1
+}
+
+pub fn verify_output(o: EditOptions) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let p = probe_file(o.output)
+    if !p.ok {
+        print_err("! ffmpeg selesai tapi output tidak terbaca ffprobe: ${o.output}")
+        return 1
+    }
+    print_out("${probe_line(o.output, p)}\n")
+    let notes: Vec<str> = []
+    if p.has_video && p.sar == "1:1" {
+        notes.push("SAR 1:1 ok")
+    }
+    if p.color == "bt709" {
+        notes.push("bt709 ok")
+    }
+    if p.has_audio {
+        notes.push("audio ada")
+    }
+    if notes.len() > 0 {
+        print_out("cek: ${std.text.join(notes, ", ")}\n")
+    }
+    for line in probe_warnings(p) {
+        if !line.contains("tidak ada audio") || (!o.mute && !is_image_ext(ext_of(o.output)) && ext_of(o.output) != "gif") {
+            print_out("$line\n")
+        }
+    }
+    0
+}
+
+pub fn run_ffmpeg_checked(args: Vec<str>, o: EditOptions) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let exists = std.sys.Fs.exists(o.output) catch { std.sys.IoError { .. } => false }
+    if exists && !o.overwrite && !o.dry_run {
+        print_err("output sudah ada: ${o.output} — pakai --overwrite kalau memang mau diganti")
+        return 1
+    }
+    if o.dry_run {
+        print_out("${join_command("ffmpeg", args)}\n")
+        return 0
+    }
+    let r = run_capture("ffmpeg", args)
+    if !r.ok {
+        let tail = r.stderr.trim()
+        let lines = tail.lines()
+        let start = if lines.len() > 12 { lines.len() - 12 } else { 0 }
+        print_err("ffmpeg gagal:")
+        for idx in start..lines.len() {
+            print_err(lines[idx].clone())
+        }
+        return 1
+    }
+    verify_output(o)
+}
+
+pub fn cmd_edit(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let parsed = parse_edit_args(args, 1)
+    if !parsed.error.is_empty() {
+        print_err(parsed.error)
+        return 2
+    }
+    let o = parsed.opts
+    let probes: Vec<Probe> = []
+    for spec in o.specs {
+        let p = probe_file(spec.path)
+        if !p.ok {
+            print_err("tidak bisa membaca input: ${spec.path}")
+            return 1
+        }
+        for line in probe_warnings(p) {
+            if line.contains("bt2020") {
+                print_out("$line\n")
+            }
+        }
+        probes.push(p)
+    }
+    let any_src_audio = false
+    for p in probes {
+        if p.has_audio {
+            any_src_audio = true
+        }
+    }
+    if !any_src_audio && o.music.is_empty() && o.audio_replace.is_empty() {
+        o.mute = true
+    }
+    if o.specs.len() > 1 && o.crossfade > 0.0 {
+        for idx in 0..o.specs.len() {
+            let (_, d) = input_range(o, o.specs[idx], probes[idx])
+            if d <= o.crossfade {
+                print_err("crossfade ${fmt_num(o.crossfade, 1)}dtk lebih panjang dari klip ${o.specs[idx].path} (${fmt_dur(d)})")
+                return 1
+            }
+        }
+    }
+    if o.no_pauses {
+        if o.specs.len() > 1 {
+            print_err("--no-pauses hanya untuk satu input di v1")
+            return 1
+        }
+        if !o.captions.is_empty() {
+            print_err("--no-pauses + --captions belum didukung di v1 (timing subtitle berubah)")
+            return 1
+        }
+        if !probes[0].has_audio {
+            print_err("--no-pauses butuh audio untuk mendeteksi jeda")
+            return 1
+        }
+        let (rstart, rdur) = input_range(o, o.specs[0], probes[0])
+        let detect_args: Vec<str> = ["-hide_banner"]
+        if rstart > 0.0 {
+            detect_args.push("-ss")
+            detect_args.push(fmt_num(rstart, 3))
+        }
+        if rdur > 0.0 {
+            detect_args.push("-t")
+            detect_args.push(fmt_num(rdur, 3))
+        }
+        detect_args.push("-i")
+        detect_args.push(o.specs[0].path.clone())
+        detect_args.push("-af")
+        detect_args.push("silencedetect=noise=-35dB:d=0.3")
+        detect_args.push("-f")
+        detect_args.push("null")
+        detect_args.push("-")
+        let det = run_capture("ffmpeg", detect_args)
+        let keep = keep_segments(det.stderr, rdur)
+        o.no_pauses = false
+        if keep.len() > 1 {
+            let src = o.specs[0].path.clone()
+            let base_probe = clone_probe(probes[0])
+            o.specs = []
+            probes = []
+            let kept_total: f64 = 0.0
+            for (a, b) in keep {
+                o.specs.push(InputSpec { path: src.clone(), from_s: rstart + a, to_s: rstart + b })
+                probes.push(clone_probe(base_probe))
+                kept_total += b - a
+            }
+            o.from_s = -1.0
+            o.to_s = -1.0
+            o.first_s = -1.0
+            o.last_s = -1.0
+            print_out("jeda dibuang: ${keep.len()} segmen dipertahankan, ${fmt_dur(rdur)} -> ${fmt_dur(kept_total)}\n")
+        } else {
+            print_out("tidak ada jeda panjang yang dibuang\n")
+        }
+    }
+    let captions_path = o.captions.clone()
+    if !o.captions.is_empty() {
+        let (start, _) = input_range(o, o.specs[0], probes[0])
+        if start > 0.0 || o.speed != 1.0 {
+            let text = std.sys.Fs.read_text(o.captions) catch {
+                std.sys.IoError { .. } => {
+                    print_err("tidak bisa membaca captions: ${o.captions}")
+                    return 1
+                },
+                std.Malformed { .. } => {
+                    print_err("captions bukan UTF-8: ${o.captions}")
+                    return 1
+                },
+            }
+            let shifted = shift_srt(text, start, o.speed)
+            captions_path = "${o.output}.bloodcut-captions.srt"
+            let _ = std.sys.write_text(captions_path, shifted) catch {
+                std.sys.IoError { .. } => {
+                    print_err("tidak bisa menulis captions geser: $captions_path")
+                    return 1
+                },
+            }
+            print_out("captions digeser mengikuti potongan: $captions_path\n")
+        }
+    }
+    let ff_args = build_edit_args(o, probes, captions_path)
+    run_ffmpeg_checked(ff_args, o)
+}
+
+pub fn simple_opts(input: str, output: str, overwrite: bool) -> EditOptions {
+    let o = EditOptions { output: output.clone(), overwrite: overwrite }
+    o.specs.push(InputSpec { path: input.clone() })
+    o
+}
+
+pub fn flag_value(args: Vec<str>, name: str) -> str {
+    for idx in 0..args.len() {
+        if args[idx] == name && idx + 1 < args.len() {
+            return args[idx + 1].clone()
+        }
+    }
+    ""
+}
+
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn positionals(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-o" || a == "--times" || a == "--cols" || a == "--x" || a == "--y" || a == "--w" || a == "--h" {
+            i += 2
+            continue
+        }
+        if a.starts_with("--") {
+            i += 1
+            continue
+        }
+        out.push(a.clone())
+        i += 1
+    }
+    out
+}
+
+pub fn cmd_look(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let pos = positionals(args)
+    let output = flag_value(args, "-o")
+    if pos.is_empty() || output.is_empty() {
+        print_err("pakai: bloodcut look IN -o kontak.jpg")
+        return 2
+    }
+    let p = probe_file(pos[0])
+    if !p.ok || p.duration <= 0.0 {
+        print_err("tidak bisa membaca ${pos[0]}")
+        return 1
+    }
+    let step = p.duration / 12.0
+    let vf = "fps=1/${fmt_num(step, 3)},scale=320:-2,tile=4x3:margin=4:padding=4"
+    let ff: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y", "-i", pos[0].clone(), "-vf", vf, "-frames:v", "1", output.clone()]
+    let o = simple_opts(pos[0], output, has_flag(args, "--overwrite"))
+    o.mute = true
+    run_ffmpeg_checked(ff, o)
+}
+
+pub fn cmd_reverse_loop(args: Vec<str>, is_loop: bool) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let pos = positionals(args)
+    let output = flag_value(args, "-o")
+    if pos.is_empty() || output.is_empty() {
+        print_err("pakai: bloodcut ${if is_loop { "loop" } else { "reverse" }} IN -o OUT")
+        return 2
+    }
+    let p = probe_file(pos[0])
+    if !p.ok {
+        print_err("tidak bisa membaca ${pos[0]}")
+        return 1
+    }
+    if is_loop {
+        let times = std.num.parse_u64(flag_value(args, "--times")) ?? 0
+        if times < 2 {
+            print_err("--times minimal 2")
+            return 2
+        }
+        let ff: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y", "-stream_loop", "${times - 1}", "-i", pos[0].clone(), "-c", "copy", output.clone()]
+        return run_ffmpeg_checked(ff, simple_opts(pos[0], output, has_flag(args, "--overwrite")))
+    }
+    if p.duration > 120.0 {
+        print_out("! reverse memuat seluruh klip ke memori (${fmt_dur(p.duration)}) — klip pendek saja yang aman\n")
+    }
+    let ff: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y", "-i", pos[0].clone()]
+    if p.has_audio {
+        ff.push("-filter_complex")
+        ff.push("[0:v]reverse,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,setsar=1[v];[0:a]areverse,aresample=48000[a]")
+        ff.push("-map")
+        ff.push("[v]")
+        ff.push("-map")
+        ff.push("[a]")
+    } else {
+        ff.push("-vf")
+        ff.push("reverse,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,setsar=1")
+        ff.push("-an")
+    }
+    ff.push("-c:v")
+    ff.push("libx264")
+    ff.push("-preset")
+    ff.push("medium")
+    ff.push("-crf")
+    ff.push("18")
+    ff.push("-pix_fmt")
+    ff.push("yuv420p")
+    ff.push("-colorspace")
+    ff.push("bt709")
+    ff.push("-color_primaries")
+    ff.push("bt709")
+    ff.push("-color_trc")
+    ff.push("bt709")
+    if p.has_audio {
+        ff.push("-c:a")
+        ff.push("aac")
+        ff.push("-b:a")
+        ff.push("160k")
+    }
+    ff.push(output.clone())
+    run_ffmpeg_checked(ff, simple_opts(pos[0], output, has_flag(args, "--overwrite")))
+}
+
+pub fn cmd_grid(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let pos = positionals(args)
+    let output = flag_value(args, "-o")
+    let cols = std.num.parse_u64(flag_value(args, "--cols")) ?? 2
+    if pos.len() < 2 || pos.len() > 4 || output.is_empty() || cols == 0 || cols > 2 {
+        print_err("pakai: bloodcut grid A B [C D] -o OUT --cols 2")
+        return 2
+    }
+    let ff: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y"]
+    for path in pos {
+        ff.push("-i")
+        ff.push(path.clone())
+    }
+    let graph: Vec<str> = []
+    let labels = ""
+    for idx in 0..pos.len() {
+        graph.push("[$idx:v]scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[g$idx]")
+        labels.push("[g$idx]")
+    }
+    let layout = if pos.len() == 2 { "0_0|w0_0" } else if pos.len() == 3 { "0_0|w0_0|0_h0" } else { "0_0|w0_0|0_h0|w0_h0" }
+    graph.push("${labels}xstack=inputs=${pos.len()}:layout=$layout:shortest=1,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,setsar=1[v]")
+    ff.push("-filter_complex")
+    ff.push(std.text.join(graph, ";"))
+    ff.push("-map")
+    ff.push("[v]")
+    ff.push("-an")
+    ff.push("-c:v")
+    ff.push("libx264")
+    ff.push("-preset")
+    ff.push("medium")
+    ff.push("-crf")
+    ff.push("18")
+    ff.push("-pix_fmt")
+    ff.push("yuv420p")
+    ff.push("-colorspace")
+    ff.push("bt709")
+    ff.push("-color_primaries")
+    ff.push("bt709")
+    ff.push("-color_trc")
+    ff.push("bt709")
+    ff.push("-shortest")
+    ff.push(output.clone())
+    let o = simple_opts(pos[0], output, has_flag(args, "--overwrite"))
+    o.mute = true
+    run_ffmpeg_checked(ff, o)
+}
+
+pub fn cmd_redact(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let pos = positionals(args)
+    let output = flag_value(args, "-o")
+    let x = std.num.parse_u64(flag_value(args, "--x")) ?? 999999
+    let y = std.num.parse_u64(flag_value(args, "--y")) ?? 999999
+    let w = std.num.parse_u64(flag_value(args, "--w")) ?? 0
+    let h = std.num.parse_u64(flag_value(args, "--h")) ?? 0
+    if pos.is_empty() || output.is_empty() || x > 100000 || y > 100000 || w == 0 || h == 0 {
+        print_err("pakai: bloodcut redact IN -o OUT --x 300 --y 400 --w 200 --h 80 (ukur piksel dari frame penuh, jangan tebak dari thumbnail)")
+        return 2
+    }
+    let p = probe_file(pos[0])
+    if !p.ok {
+        print_err("tidak bisa membaca ${pos[0]}")
+        return 1
+    }
+    let graph = "[0:v]split[base][crop];[crop]crop=$w:$h:$x:$y,boxblur=20:5[blur];[base][blur]overlay=$x:$y,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,setsar=1[v]"
+    let ff: Vec<str> = ["-hide_banner", "-loglevel", "error", "-y", "-i", pos[0].clone(), "-filter_complex", graph, "-map", "[v]"]
+    if p.has_audio {
+        ff.push("-map")
+        ff.push("0:a")
+        ff.push("-c:a")
+        ff.push("aac")
+        ff.push("-b:a")
+        ff.push("160k")
+    } else {
+        ff.push("-an")
+    }
+    ff.push("-c:v")
+    ff.push("libx264")
+    ff.push("-preset")
+    ff.push("medium")
+    ff.push("-crf")
+    ff.push("18")
+    ff.push("-pix_fmt")
+    ff.push("yuv420p")
+    ff.push("-colorspace")
+    ff.push("bt709")
+    ff.push("-color_primaries")
+    ff.push("bt709")
+    ff.push("-color_trc")
+    ff.push("bt709")
+    ff.push(output.clone())
+    run_ffmpeg_checked(ff, simple_opts(pos[0], output, has_flag(args, "--overwrite")))
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+        print_out(help_text())
+        return 0
+    }
+    let cmd = args[0].clone()
+    if cmd == "probe" && args.len() >= 2 {
+        return cmd_probe(args[1], false)
+    }
+    if cmd == "check" && args.len() >= 2 {
+        return cmd_probe(args[1], true)
+    }
+    if cmd == "doctor" {
+        return cmd_doctor()
+    }
+    if cmd == "edit" {
+        if args.len() >= 2 && (args[1] == "--help" || args[1] == "-h") {
+            print_out(help_text())
+            return 0
+        }
+        return cmd_edit(args)
+    }
+    if cmd == "look" {
+        return cmd_look(args)
+    }
+    if cmd == "reverse" {
+        return cmd_reverse_loop(args, false)
+    }
+    if cmd == "loop" {
+        return cmd_reverse_loop(args, true)
+    }
+    if cmd == "grid" {
+        return cmd_grid(args)
+    }
+    if cmd == "redact" {
+        return cmd_redact(args)
+    }
+    print_err("perintah tidak dikenal: $cmd\n\n${help_text()}")
+    2
+}
+
+// ---------- tes ----------
+
+test "waktu diurai" {
+    assert parse_time("12") == 12.0
+    assert parse_time("0:10") == 10.0
+    assert parse_time("1:02:03.5") == 3723.5
+    assert parse_time("abc") == -1.0
+}
+
+test "angka diformat" {
+    assert fmt_num(5.64, 1) == "5.6"
+    assert fmt_num(-14.0, 1) == "-14.0"
+    assert fmt_num(0.05, 2) == "0.05"
+    assert fmt_dur(65.0) == "1m 5.0dtk"
+}
+
+test "spek input dipisah" {
+    let s = split_input_spec("klip.mp4@5-12")
+    assert s.path == "klip.mp4"
+    assert s.from_s == 5.0
+    assert s.to_s == 12.0
+    let t = split_input_spec("biasa.mp4")
+    assert t.path == "biasa.mp4"
+    assert t.from_s == -1.0
+}
+
+test "srt digeser" {
+    let srt = "1\n00:00:01,000 --> 00:00:03,000\nhalo\n\n2\n00:00:12,000 --> 00:00:14,500\ndunia\n"
+    let out = shift_srt(srt, 10.0, 1.0)
+    assert !out.contains("halo")
+    assert out.contains("00:00:02,000 --> 00:00:04,500")
+    assert out.contains("dunia")
+}
+
+test "parse_edit_args preset dan keinginan" {
+    let r = parse_edit_args(["edit", "talk.mp4", "-o", "out.mp4", "--for", "shorts", "--from", "0:10", "--title", "Halo"], 1)
+    assert r.error.is_empty()
+    assert r.opts.frame == "9:16"
+    assert r.opts.has_lufs
+    assert r.opts.from_s == 10.0
+    assert r.opts.title == "Halo"
+}
+
+test "parse_edit_args menolak opsi asing dan output sama" {
+    let r = parse_edit_args(["edit", "a.mp4", "-o", "a.mp4"], 1)
+    assert !r.error.is_empty()
+    let r2 = parse_edit_args(["edit", "a.mp4", "-o", "b.mp4", "--ngawur", "1"], 1)
+    assert !r2.error.is_empty()
+}
+
+test "build_edit_args vertical captions loudness" {
+    let r = parse_edit_args(["edit", "talk.mp4", "-o", "out.mp4", "--from", "0:10", "--to", "0:40", "--frame", "9:16", "--captions", "subs.srt", "--lufs", "-14"], 1)
+    assert r.error.is_empty()
+    let p = Probe { ok: true, duration: 60.0, width: 1920, height: 1080, has_video: true, has_audio: true }
+    let args = build_edit_args(r.opts, [p], "subs.srt")
+    let joined = std.text.join(args, " ")
+    assert joined.contains("-ss 10.000")
+    assert joined.contains("crop='min(iw,ih*9/16)'")
+    assert joined.contains("scale=1080:1920")
+    assert joined.contains("subtitles='subs.srt'")
+    assert joined.contains("loudnorm=I=-14.0")
+    assert joined.contains("setsar=1")
+    assert joined.contains("bt709")
+}
+
+test "build_edit_args gabung concat interleaved" {
+    let r = parse_edit_args(["edit", "a.mp4", "b.mp4@5-12", "-o", "out.mp4", "--frame", "9:16"], 1)
+    assert r.error.is_empty()
+    let p = Probe { ok: true, duration: 20.0, width: 1080, height: 1920, has_video: true, has_audio: true }
+    let q = Probe { ok: true, duration: 20.0, width: 1080, height: 1920, has_video: true, has_audio: true }
+    let args = build_edit_args(r.opts, [p, q], "")
+    let joined = std.text.join(args, " ")
+    assert joined.contains("[v0][a0][v1][a1]concat=n=2:v=1:a=1")
+}
+
+test "segmen jeda dipertahankan" {
+    let log = "[x] silence_start: 2.0\n[x] silence_end: 4.0 | silence_duration: 2.0\n"
+    let keep = keep_segments(log, 6.0)
+    assert keep.len() == 2
+    assert keep[0].0 == 0.0
+    assert keep[0].1 == 2.0
+    assert keep[1].0 == 4.0
+    assert keep[1].1 == 6.0
+}

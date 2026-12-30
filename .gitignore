@@ -1,0 +1,11 @@
+# Binary hasil build
+/bloodcut
+/bloodcut-gui
+*.zip
+
+# Hasil edit lokal
+/hasil*.mp4
+*.bloodcut-captions.srt
+
+# Sampel video besar (screenshot tetap di-commit)
+samples/*.mp4

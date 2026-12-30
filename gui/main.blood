@@ -1,0 +1,402 @@
+/// BloodCut GUI — jendela native pkg/ui di atas engine BloodCut CLI.
+///
+/// GUI tidak mengedit sendiri: ia menyusun argumen lalu menjalankan binary
+/// `bloodcut` yang sama dengan CLI (probe -> edit -> verifikasi), dan
+/// menampilkan keluaran verifikasinya di log. Satu engine, dua muka.
+namespace bloodcut_gui
+
+pub enum Msg {
+    SetInput { value: str },
+    SetOutput { value: str },
+    SetFrom { value: str },
+    SetTo { value: str },
+    SetTitle { value: str },
+    SetCaptions { value: str },
+    SetMusic { value: str },
+    SetFrame { item: u64 },
+    FlipBars,
+    FlipNoPauses,
+    FlipClean,
+    FlipMute,
+    FlipLufs,
+    FlipOverwrite,
+    Probe,
+    Edit,
+    DryRun,
+    RunProbe,
+    RunEdit,
+    RunDryRun,
+}
+
+pub struct State {
+    input: str = "",
+    output: str = "hasil.mp4",
+    from_s: str = "",
+    to_s: str = "",
+    title: str = "",
+    captions: str = "",
+    music: str = "",
+    frame: u64 = 1,
+    bars: bool = false,
+    no_pauses: bool = false,
+    clean: bool = false,
+    mute: bool = false,
+    lufs: bool = true,
+    overwrite: bool = false,
+    busy: bool = false,
+    status: str = "Siap. Isi file input, lalu Probe atau Edit.",
+    log: str = "",
+}
+
+pub fn frame_name(choice: u64) -> str {
+    if choice == 1 {
+        return "9:16"
+    }
+    if choice == 2 {
+        return "1:1"
+    }
+    if choice == 3 {
+        return "4:5"
+    }
+    if choice == 4 {
+        return "16:9"
+    }
+    ""
+}
+
+/// Argumen untuk binary bloodcut dari state GUI. Fungsi murni, diuji di bawah.
+pub fn build_args(s: State, dry_run: bool) -> Vec<str> {
+    let args: Vec<str> = ["edit", s.input.trim().clone(), "-o", s.output.trim().clone()]
+    if !s.from_s.trim().is_empty() {
+        args.push("--from")
+        args.push(s.from_s.trim().clone())
+    }
+    if !s.to_s.trim().is_empty() {
+        args.push("--to")
+        args.push(s.to_s.trim().clone())
+    }
+    let frame = frame_name(s.frame)
+    if !frame.is_empty() {
+        args.push("--frame")
+        args.push(frame.clone())
+    }
+    if s.bars {
+        args.push("--bars")
+    }
+    if !s.title.trim().is_empty() {
+        args.push("--title")
+        args.push(s.title.trim().clone())
+    }
+    if !s.captions.trim().is_empty() {
+        args.push("--captions")
+        args.push(s.captions.trim().clone())
+    }
+    if !s.music.trim().is_empty() {
+        args.push("--music")
+        args.push(s.music.trim().clone())
+    }
+    if s.no_pauses {
+        args.push("--no-pauses")
+    }
+    if s.clean {
+        args.push("--clean")
+    }
+    if s.mute {
+        args.push("--mute")
+    }
+    if s.lufs && !s.mute {
+        args.push("--lufs")
+        args.push("-14")
+    }
+    if s.overwrite {
+        args.push("--overwrite")
+    }
+    if dry_run {
+        args.push("--dry-run")
+    }
+    args
+}
+
+pub fn validate(s: State) -> str {
+    if s.input.trim().is_empty() {
+        return "File input masih kosong."
+    }
+    if s.output.trim().is_empty() {
+        return "File output masih kosong."
+    }
+    if s.input.trim() == s.output.trim() {
+        return "Output sama dengan input — sumber tidak ditimpa."
+    }
+    if s.no_pauses && !s.captions.trim().is_empty() {
+        return "Buang jeda + captions belum bisa digabung di v1."
+    }
+    ""
+}
+
+pub fn quote_arg(s: str) -> str {
+    if s.is_empty() || s.contains(" ") || s.contains("'") {
+        let inner = s.replace("'", "'\\''")
+        return "'$inner'"
+    }
+    s.clone()
+}
+
+pub fn preview(s: State) -> str {
+    let parts: Vec<str> = ["bloodcut"]
+    for a in build_args(s, false) {
+        parts.push(quote_arg(a))
+    }
+    std.text.join(parts, " ")
+}
+
+// ---------- menjalankan engine ----------
+
+pub struct RunResult {
+    ok: bool = false,
+    text: str = "",
+}
+
+pub fn resolve_bin() -> str needs { std.sys.Fs, std.sys.Env } {
+    let from_env = std.sys.Env.var("BLOODCUT_BIN") ?? ""
+    if !from_env.is_empty() {
+        return from_env.clone()
+    }
+    for cand in ["./bloodcut", "../bloodcut"] {
+        let exists = std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false }
+        if exists {
+            return cand.clone()
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let cand = "$home/.local/bin/bloodcut"
+        let exists = std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false }
+        if exists {
+            return cand.clone()
+        }
+    }
+    "bloodcut"
+}
+
+pub fn run_engine(args: Vec<str>) -> RunResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let bin = resolve_bin()
+    let cmd = std.sys.command(bin)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => return RunResult { ok: false, text: "${output.stdout}${output.stderr}" },
+        std.sys.IoError { .. } => return RunResult { ok: false, text: "tidak bisa menjalankan engine bloodcut ($bin) — build dulu dengan ./build.sh atau set BLOODCUT_BIN" },
+    }
+    RunResult { ok: true, text: "${out.stdout}${out.stderr}" }
+}
+
+pub fn tail_lines(text: str, max: u64) -> str {
+    let lines = text.trim().lines()
+    if lines.len() <= max {
+        return text.trim().clone()
+    }
+    let kept: Vec<str> = []
+    for idx in (lines.len() - max)..lines.len() {
+        kept.push(lines[idx].clone())
+    }
+    std.text.join(kept, "\n")
+}
+
+pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    match move msg {
+        .SetInput { value } => s.input = value.clone(),
+        .SetOutput { value } => s.output = value.clone(),
+        .SetFrom { value } => s.from_s = value.clone(),
+        .SetTo { value } => s.to_s = value.clone(),
+        .SetTitle { value } => s.title = value.clone(),
+        .SetCaptions { value } => s.captions = value.clone(),
+        .SetMusic { value } => s.music = value.clone(),
+        .SetFrame { item } => s.frame = item,
+        .FlipBars => s.bars = !s.bars,
+        .FlipNoPauses => s.no_pauses = !s.no_pauses,
+        .FlipClean => s.clean = !s.clean,
+        .FlipMute => s.mute = !s.mute,
+        .FlipLufs => s.lufs = !s.lufs,
+        .FlipOverwrite => s.overwrite = !s.overwrite,
+        .Probe => {
+            if s.input.trim().is_empty() {
+                s.status = "File input masih kosong."
+            } else {
+                s.busy = true
+                s.status = "Probe ${s.input.trim()}…"
+                cmds.after(std.time.millis(50), .RunProbe)
+            }
+        }
+        .Edit => {
+            let err = validate(s)
+            if !err.is_empty() {
+                s.status = err.clone()
+            } else {
+                s.busy = true
+                s.status = "Mengedit… jendela bisa membeku selama encode."
+                cmds.after(std.time.millis(50), .RunEdit)
+            }
+        }
+        .DryRun => {
+            let err = validate(s)
+            if !err.is_empty() {
+                s.status = err.clone()
+            } else {
+                s.busy = true
+                s.status = "Menyusun perintah…"
+                cmds.after(std.time.millis(50), .RunDryRun)
+            }
+        }
+        .RunProbe => {
+            let r = run_engine(["probe", s.input.trim().clone()])
+            s.busy = false
+            s.status = if r.ok { "Probe selesai." } else { "Probe gagal." }
+            s.log = tail_lines(r.text, 8)
+        }
+        .RunEdit => {
+            let r = run_engine(build_args(s, false))
+            s.busy = false
+            s.status = if r.ok { "Selesai — hasil terverifikasi di log." } else { "Edit gagal — lihat log." }
+            s.log = tail_lines(r.text, 10)
+        }
+        .RunDryRun => {
+            let r = run_engine(build_args(s, true))
+            s.busy = false
+            s.status = if r.ok { "Perintah ffmpeg (dry-run):" } else { "Dry-run gagal — lihat log." }
+            s.log = tail_lines(r.text, 10)
+        }
+    }
+}
+
+// ---------- tampilan ----------
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    v.scroll("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("form", ui.Box { gap: 6.0 }) { mut v =>
+            v.text("judul", "BloodCut", ui.StyleId.none())
+            v.text("sub", "Editor video Blood + FFmpeg — probe, edit, verifikasi.", ui.StyleId.none())
+            v.text("input-label", "File input (video)", ui.StyleId.none())
+            v.field("input", "path/ke/video.mp4", s.input, ui.FieldSpec {}, |move val| .SetInput { value: move val })
+            v.text("output-label", "File output", ui.StyleId.none())
+            v.field("output", "hasil.mp4", s.output, ui.FieldSpec {}, |move val| .SetOutput { value: move val })
+            v.row("potong", ui.Box { gap: 6.0 }) { mut v =>
+                v.field("from", "Dari (0:10)", s.from_s, ui.FieldSpec {}, |move val| .SetFrom { value: move val })
+                v.field("to", "Sampai (0:40)", s.to_s, ui.FieldSpec {}, |move val| .SetTo { value: move val })
+            }
+            v.text("frame-label", "Bentuk frame", ui.StyleId.none())
+            ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 420.0, .Dark, |i| .SetFrame { item: i })
+            v.field("title", "Judul di video (3 dtk pertama, opsional)", s.title, ui.FieldSpec {}, |move val| .SetTitle { value: move val })
+            v.field("captions", "Captions .srt (opsional)", s.captions, ui.FieldSpec {}, |move val| .SetCaptions { value: move val })
+            v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec {}, |move val| .SetMusic { value: move val })
+            ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Dark)
+            ui.kit.switch(mut v, "nopauses", "Buang jeda senyap", s.no_pauses, .FlipNoPauses, .Dark)
+            ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Dark)
+            ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Dark)
+            ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Dark)
+            ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Dark)
+            v.row("aksi", ui.Box { gap: 6.0 }) { mut v =>
+                ui.kit.button(mut v, "probe", "Probe", ui.kit.ButtonStyle {}, .Dark, .Probe)
+                ui.kit.button(mut v, "edit", "Edit sekarang", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Edit)
+                ui.kit.button(mut v, "dry", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
+            }
+            v.text("status", s.status, ui.StyleId.none())
+            v.text("preview", preview(s), ui.StyleId.none())
+            if !s.log.is_empty() {
+                v.text("log", s.log, ui.StyleId.none())
+            }
+        }
+    }
+}
+
+pub fn initial_state(args: Vec<str>) -> State {
+    let s = State {}
+    let positional: Vec<str> = []
+    for a in args {
+        if !a.starts_with("--") {
+            positional.push(a.clone())
+        }
+    }
+    if positional.len() > 0 {
+        s.input = positional[0].clone()
+    }
+    if positional.len() > 1 {
+        s.output = positional[1].clone()
+    }
+    s
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+    let args = std.os.args()
+    for a in args {
+        if a == "--selftest" {
+            let s = State { input: "talk.mp4", output: "short.mp4", from_s: "0:10", title: "Halo Dunia", no_pauses: true }
+            let _ = std.sys.Stdio.write_out("${preview(s)}\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
+            let r = run_engine(["doctor"])
+            let _ = std.sys.Stdio.write_out(r.text) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
+            return if r.ok { 0 } else { 1 }
+        }
+        if a == "--help" || a == "-h" {
+            let _ = std.sys.Stdio.write_out("BloodCut GUI\npakai: bloodcut-gui [input] [output]\n       bloodcut-gui --selftest   (tanpa jendela: cetak perintah contoh + doctor engine)\nEngine dicari dari BLOODCUT_BIN, ./bloodcut, ../bloodcut, ~/.local/bin/bloodcut, lalu PATH.\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
+            return 0
+        }
+    }
+    let state = initial_state(args)
+    let code = provide { ui.WindowHost, std.sys.Host } {
+        ui.app.run("BloodCut", 600.0, 940.0, state, draw, |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
+    }
+    if code == 2 {
+        std.sys.Stdio.eprintln("jendela tidak bisa dibuka (butuh display + renderer Vulkan/wgpu di Linux). Coba: bloodcut-gui --selftest")
+    }
+    code
+}
+
+// ---------- tes ----------
+
+test "argumen dari state" {
+    let s = State { input: "talk.mp4", output: "short.mp4", from_s: "0:10", to_s: "0:40", title: "Halo", no_pauses: true }
+    let joined = std.text.join(build_args(s, false), " ")
+    assert joined.contains("edit talk.mp4 -o short.mp4")
+    assert joined.contains("--from 0:10")
+    assert joined.contains("--frame 9:16")
+    assert joined.contains("--title Halo")
+    assert joined.contains("--no-pauses")
+    assert joined.contains("--lufs -14")
+}
+
+test "mute mematikan lufs dan frame asli kosong" {
+    let s = State { input: "a.mp4", output: "b.mp4", frame: 0, mute: true }
+    let joined = std.text.join(build_args(s, false), " ")
+    assert joined.contains("--mute")
+    assert !joined.contains("--lufs")
+    assert !joined.contains("--frame")
+}
+
+test "validasi" {
+    assert !validate(State {}).is_empty()
+    assert validate(State { input: "a.mp4", output: "b.mp4" }).is_empty()
+    assert !validate(State { input: "a.mp4", output: "a.mp4" }).is_empty()
+}
+
+test "preview mengutip spasi" {
+    let s = State { input: "my talk.mp4", output: "out.mp4" }
+    assert preview(s).contains("'my talk.mp4'")
+}
+
+test "form tergambar headless dan switch bekerja" {
+    let w = ui.Scene.open<Msg>(64, 560.0, 820.0)
+    let sh = ui.Window.headless(.Dark)
+    let app = State { input: "talk.mp4" }
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, draw)
+    let _ = w.step_with(app, mut sh, text, draw)
+    provide { std.sys.Host } {
+        let cmds = ui.Cmds.new()
+        handle(mut app, .FlipNoPauses, mut cmds)
+        assert app.no_pauses
+        handle(mut app, .SetFrame { item: 4 }, mut cmds)
+        assert app.frame == 4
+    }
+}

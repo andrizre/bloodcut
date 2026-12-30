@@ -1,0 +1,5 @@
+Package {
+    name: "ffmpeg_blood_editor"
+    version: "0.1.0"
+    entry: "ffmpeg_blood_editor.main"
+}
