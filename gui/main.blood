@@ -7,6 +7,8 @@
 namespace bloodcut_gui
 
 pub enum Msg {
+    NewProject,
+    GoHome,
     SetTool { item: u64 },
     SetNewClip { value: str },
     AddClip,
@@ -81,6 +83,7 @@ pub fn clone_text(t: TextItem) -> TextItem {
 }
 
 pub struct State {
+    screen: u64 = 0,
     tool: u64 = 0,
     clips: Vec<Clip> = [],
     selected: u64 = 0,
@@ -479,7 +482,9 @@ pub fn tail_lines(text: str, max: u64) -> str {
 
 pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     match move msg {
-        .SetTool { item } => s.tool = item,
+        .NewProject => s.screen = 1,
+        .GoHome => s.screen = 0,
+        .SetTool { item } => { s.tool = item; s.screen = 1 }
         .SetNewClip { value } => s.new_clip = value.clone(),
         .AddClip => {
             if s.new_clip.trim().is_empty() {
@@ -713,119 +718,242 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
 
 pub fn tool_button(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
     let kind = if s.tool == idx { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, fill: true }, .Dark, .SetTool { item: idx })
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, fill: true }, .Light, .SetTool { item: idx })
 }
 
 pub fn panel_media(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Media", ui.StyleId.none())
-    v.field("newclip", "path/ke/video.mp4", s.new_clip, ui.FieldSpec {}, |move val| .SetNewClip { value: move val })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+
+    v.text("h", "Media", ink)
+    v.field("newclip", "path/ke/video.mp4", s.new_clip, ui.FieldSpec { style: field_style }, |move val| .SetNewClip { value: move val })
     v.row("addrow", ui.Box { gap: 8.0 }) { mut v =>
-        ui.kit.button(mut v, "pick", "Pilih file…", ui.kit.ButtonStyle {}, .Dark, .PickMedia)
-        ui.kit.button(mut v, "add", "Tambah klip", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .AddClip)
+        ui.kit.button(mut v, "pick", "Pilih file…", ui.kit.ButtonStyle {}, .Light, .PickMedia)
+        ui.kit.button(mut v, "add", "Tambah klip", ui.kit.ButtonStyle { kind: .Primary }, .Light, .AddClip)
     }
     if s.selected < s.clips.len() {
         let c = s.clips[s.selected]
-        v.text("sel", "Klip terpilih: ${base_name(c.path)} (${fmt_time(clip_len(c))})", ui.StyleId.none())
+        v.text("sel", "Klip terpilih: ${base_name(c.path)} (${fmt_time(clip_len(c))})", ink)
         v.row("trim", ui.Box { gap: 8.0 }) { mut v =>
-            v.field("from", "Trim dari (0:05)", c.from_s, ui.FieldSpec {}, |move val| .SetClipFrom { value: move val })
-            v.field("to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec {}, |move val| .SetClipTo { value: move val })
+            v.field("from", "Trim dari (0:05)", c.from_s, ui.FieldSpec { style: field_style }, |move val| .SetClipFrom { value: move val })
+            v.field("to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec { style: field_style }, |move val| .SetClipTo { value: move val })
         }
         v.row("ops1", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "split", "Split di playhead", ui.kit.ButtonStyle {}, .Dark, .SplitClip)
-            ui.kit.button(mut v, "dup", "Duplikat", ui.kit.ButtonStyle {}, .Dark, .DuplicateClip)
+            ui.kit.button(mut v, "split", "Split di playhead", ui.kit.ButtonStyle {}, .Light, .SplitClip)
+            ui.kit.button(mut v, "dup", "Duplikat", ui.kit.ButtonStyle {}, .Light, .DuplicateClip)
         }
         v.row("ops2", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "left", "← Geser", ui.kit.ButtonStyle {}, .Dark, .MoveClipLeft)
-            ui.kit.button(mut v, "right", "Geser →", ui.kit.ButtonStyle {}, .Dark, .MoveClipRight)
-            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Dark, .DeleteClip)
+            ui.kit.button(mut v, "left", "← Geser", ui.kit.ButtonStyle {}, .Light, .MoveClipLeft)
+            ui.kit.button(mut v, "right", "Geser →", ui.kit.ButtonStyle {}, .Light, .MoveClipRight)
+            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Light, .DeleteClip)
         }
-        ui.kit.button(mut v, "probe", "Probe klip ini", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Probe)
+        ui.kit.button(mut v, "probe", "Probe klip ini", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .Probe)
     } else {
-        v.text("empty", "Belum ada klip. Tambah video pertama kamu.", ui.StyleId.none())
+        v.text("empty", "Belum ada klip. Tambah video pertama kamu.", ink)
     }
 }
 
 pub fn panel_text(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Teks", ui.StyleId.none())
-    v.field("title", "Judul pembuka (3 dtk pertama)", s.title, ui.FieldSpec {}, |move val| .SetTitle { value: move val })
-    v.field("newtext", "Teks overlay", s.new_text, ui.FieldSpec {}, |move val| .SetNewText { value: move val })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+
+    v.text("h", "Teks", ink)
+    v.field("title", "Judul pembuka (3 dtk pertama)", s.title, ui.FieldSpec { style: field_style }, |move val| .SetTitle { value: move val })
+    v.field("newtext", "Teks overlay", s.new_text, ui.FieldSpec { style: field_style }, |move val| .SetNewText { value: move val })
     v.row("texttime", ui.Box { gap: 8.0 }) { mut v =>
-        v.field("tstart", "Mulai (dtk)", s.new_text_start, ui.FieldSpec {}, |move val| .SetNewTextStart { value: move val })
-        v.field("tend", "Selesai (dtk)", s.new_text_end, ui.FieldSpec {}, |move val| .SetNewTextEnd { value: move val })
+        v.field("tstart", "Mulai (dtk)", s.new_text_start, ui.FieldSpec { style: field_style }, |move val| .SetNewTextStart { value: move val })
+        v.field("tend", "Selesai (dtk)", s.new_text_end, ui.FieldSpec { style: field_style }, |move val| .SetNewTextEnd { value: move val })
     }
-    ui.kit.button(mut v, "addtext", "Tambah teks ke timeline", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .AddText)
+    ui.kit.button(mut v, "addtext", "Tambah teks ke timeline", ui.kit.ButtonStyle { kind: .Primary }, .Light, .AddText)
     for idx in 0..s.texts.len() {
         let t = s.texts[idx]
         v.row_ix(idx, ui.Box { gap: 8.0 }) { mut v =>
-            v.text("t", "${t.text}  (${t.start}–${t.end} dtk)", ui.StyleId.none())
-            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DeleteText { item: idx })
+            v.text("t", "${t.text}  (${t.start}–${t.end} dtk)", ink)
+            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DeleteText { item: idx })
         }
     }
-    v.field("captions", "Captions .srt (satu klip)", s.captions, ui.FieldSpec {}, |move val| .SetCaptions { value: move val })
-    ui.kit.button(mut v, "pickcap", "Pilih captions…", ui.kit.ButtonStyle {}, .Dark, .PickCaptions)
+    v.field("captions", "Captions .srt (satu klip)", s.captions, ui.FieldSpec { style: field_style }, |move val| .SetCaptions { value: move val })
+    ui.kit.button(mut v, "pickcap", "Pilih captions…", ui.kit.ButtonStyle {}, .Light, .PickCaptions)
 }
 
 pub fn panel_audio(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Audio", ui.StyleId.none())
-    v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec {}, |move val| .SetMusic { value: move val })
-    ui.kit.button(mut v, "pickmusic", "Pilih musik…", ui.kit.ButtonStyle {}, .Dark, .PickMusic)
-    ui.kit.slider(mut v, "mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 260.0 }, .Dark, |val| .SetMusicVolume { value: val })
-    ui.kit.slider(mut v, "gain", "Gain suara (dB)", s.gain, ui.kit.SliderSpec { min: -12.0, max: 12.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetGain { value: val })
-    ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Dark)
-    ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Dark)
-    ui.kit.switch(mut v, "nopauses", "Buang jeda senyap (satu klip)", s.no_pauses, .FlipNoPauses, .Dark)
-    ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Dark)
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+
+    v.text("h", "Audio", ink)
+    v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec { style: field_style }, |move val| .SetMusic { value: move val })
+    ui.kit.button(mut v, "pickmusic", "Pilih musik…", ui.kit.ButtonStyle {}, .Light, .PickMusic)
+    ui.kit.slider(mut v, "mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 260.0 }, .Light, |val| .SetMusicVolume { value: val })
+    ui.kit.slider(mut v, "gain", "Gain suara (dB)", s.gain, ui.kit.SliderSpec { min: -12.0, max: 12.0, step: 1.0, width: 260.0 }, .Light, |val| .SetGain { value: val })
+    ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Light)
+    ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Light)
+    ui.kit.switch(mut v, "nopauses", "Buang jeda senyap (satu klip)", s.no_pauses, .FlipNoPauses, .Light)
+    ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Light)
+}
+
+pub fn filter_card(mut v: ui.View<Msg>, idx: u64, name: str, r: u8, g: u8, b: u8, s: State) {
+    let kind = if s.filter == idx { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+    v.col_ix(idx, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.canvas("thumb", ui.Size { w: 88.0, h: 54.0 }, |mut c, _t| {
+            let sky = ui.Color.srgb(r, g, b, 1.0)
+            let ground = ui.Color.srgb(74, 160, 84, 1.0)
+            let trunk = ui.Color.srgb(101, 67, 33, 1.0)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(88.0, 0.0), ui.canvas.Pt.new(88.0, 54.0), sky, 0)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(88.0, 54.0), ui.canvas.Pt.new(0.0, 54.0), sky, 0)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 40.0), ui.canvas.Pt.new(88.0, 40.0), ui.canvas.Pt.new(88.0, 54.0), ground, 0)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 40.0), ui.canvas.Pt.new(88.0, 54.0), ui.canvas.Pt.new(0.0, 54.0), ground, 0)
+            c.tri_solid(ui.canvas.Pt.new(41.0, 28.0), ui.canvas.Pt.new(47.0, 28.0), ui.canvas.Pt.new(47.0, 42.0), trunk, 0)
+            c.tri_solid(ui.canvas.Pt.new(44.0, 4.0), ui.canvas.Pt.new(24.0, 30.0), ui.canvas.Pt.new(64.0, 30.0), ground, 0)
+        })
+        ui.kit.button(mut v, "pick", name, ui.kit.ButtonStyle { kind: kind }, .Light, .SetFilter { item: idx })
+    }
 }
 
 pub fn panel_filter(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Filter & gerak", ui.StyleId.none())
-    ui.kit.segments(mut v, "filter", ["Normal", "Cerah", "Kontras", "Lembut", "B/W"], s.filter, 300.0, .Dark, |i| .SetFilter { item: i })
-    ui.kit.slider(mut v, "bright", "Kecerahan %", s.brightness, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetBrightness { value: val })
-    ui.kit.slider(mut v, "contrast", "Kontras %", s.contrast, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetContrast { value: val })
-    ui.kit.slider(mut v, "sat", "Saturasi %", s.saturation, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetSaturation { value: val })
-    ui.kit.slider(mut v, "speed", "Kecepatan ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetSpeed { value: val })
-    ui.kit.slider(mut v, "fade", "Fade in/out (dtk)", s.fade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetFade { value: val })
-    ui.kit.slider(mut v, "xfade", "Crossfade antar klip (dtk)", s.crossfade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetCrossfade { value: val })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    
+    v.text("h", "Filter", ink)
+    v.text("hint", "Dipasang ke klip terpilih. Klik lagi untuk melepas.", ink)
+    v.row("frow1", ui.Box { gap: 8.0 }) { mut v =>
+        filter_card(mut v, 0, "Normal", 135, 206, 235, s)
+        filter_card(mut v, 1, "Cerah", 255, 213, 128, s)
+        filter_card(mut v, 2, "Kontras", 70, 130, 200, s)
+    }
+    v.row("frow2", ui.Box { gap: 8.0 }) { mut v =>
+        filter_card(mut v, 3, "Lembut", 245, 200, 215, s)
+        filter_card(mut v, 4, "B/W", 150, 150, 150, s)
+    }
+    ui.kit.slider(mut v, "bright", "Kecerahan %", s.brightness, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Light, |val| .SetBrightness { value: val })
+    ui.kit.slider(mut v, "contrast", "Kontras %", s.contrast, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Light, |val| .SetContrast { value: val })
+    ui.kit.slider(mut v, "sat", "Saturasi %", s.saturation, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Light, |val| .SetSaturation { value: val })
+    ui.kit.slider(mut v, "speed", "Kecepatan ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 260.0 }, .Light, |val| .SetSpeed { value: val })
+    ui.kit.slider(mut v, "fade", "Fade in/out (dtk)", s.fade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Light, |val| .SetFade { value: val })
+    ui.kit.slider(mut v, "xfade", "Crossfade antar klip (dtk)", s.crossfade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Light, |val| .SetCrossfade { value: val })
 }
 
 pub fn panel_ratio(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Rasio kanvas", ui.StyleId.none())
-    ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 300.0, .Dark, |i| .SetFrame { item: i })
-    ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Dark)
-    v.text("hint", "9:16 untuk TikTok/Shorts/Reels, 16:9 untuk YouTube.", ui.StyleId.none())
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    
+    v.text("h", "Rasio kanvas", ink)
+    ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 300.0, .Light, |i| .SetFrame { item: i })
+    ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Light)
+    v.text("hint", "9:16 untuk TikTok/Shorts/Reels, 16:9 untuk YouTube.", ink)
 }
 
 pub fn panel_export(s: State, mut v: ui.View<Msg>) {
-    v.text("h", "Ekspor", ui.StyleId.none())
-    v.field("output", "hasil.mp4", s.output, ui.FieldSpec {}, |move val| .SetOutput { value: move val })
-    ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Dark)
-    ui.kit.button(mut v, "export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Dark, .Edit)
-    ui.kit.button(mut v, "dry", "Dry-run (lihat perintah ffmpeg)", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
-    v.text("dur", "Durasi timeline: ${fmt_time(total_len(s))} • ${s.clips.len()} klip • ${s.texts.len()} teks", ui.StyleId.none())
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+
+    v.text("h", "Ekspor", ink)
+    v.field("output", "hasil.mp4", s.output, ui.FieldSpec { style: field_style }, |move val| .SetOutput { value: move val })
+    ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Light)
+    ui.kit.button(mut v, "export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
+    ui.kit.button(mut v, "dry", "Dry-run (lihat perintah ffmpeg)", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
+    v.text("dur", "Durasi timeline: ${fmt_time(total_len(s))} • ${s.clips.len()} klip • ${s.texts.len()} teks", ink)
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(14.0) })
-    let panel = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 10.0 })
-    let preview_bg = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0), radius: 12.0 })
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
-        v.row("topbar", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            v.text("logo", "BloodCut", ui.StyleId.none())
-            v.text("tag", "editor video Blood + FFmpeg", ui.StyleId.none())
-            v.field("output-top", "hasil.mp4", s.output, ui.FieldSpec { w: .Fixed(220.0) }, |move val| .SetOutput { value: move val })
-            ui.kit.button(mut v, "dry-top", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
-            ui.kit.button(mut v, "export-top", "Ekspor", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Edit)
-        }
-        v.row("main", ui.Box { gap: 10.0, h: .Fill }) { mut v =>
-            v.col("toolbar", ui.Box { w: .Fixed(96.0), gap: 6.0, style: panel }) { mut v =>
-                tool_button(mut v, "t-media", "Media", 0, s)
-                tool_button(mut v, "t-text", "Teks", 1, s)
-                tool_button(mut v, "t-audio", "Audio", 2, s)
-                tool_button(mut v, "t-filter", "Filter", 3, s)
-                tool_button(mut v, "t-ratio", "Rasio", 4, s)
-                tool_button(mut v, "t-export", "Ekspor", 5, s)
+pub fn tool_tab(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
+    let kind = if s.tool == idx { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind }, .Light, .SetTool { item: idx })
+}
+
+pub fn home_card(mut v: ui.View<Msg>, key: str, title: str, sub: str, r: u8, g: u8, b: u8, tool: u64) {
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    
+    v.col(key, ui.Box { w: .Fixed(196.0), gap: 6.0 }) { mut v =>
+        v.canvas("card", ui.Size { w: 196.0, h: 92.0 }, |mut c, _t| {
+            let base = ui.Color.srgb(r, g, b, 1.0)
+            let soft = ui.Color.srgb(255, 255, 255, 0.35)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(196.0, 0.0), ui.canvas.Pt.new(196.0, 92.0), base, 0)
+            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(196.0, 92.0), ui.canvas.Pt.new(0.0, 92.0), base, 0)
+            c.tri_solid(ui.canvas.Pt.new(70.0, 18.0), ui.canvas.Pt.new(126.0, 18.0), ui.canvas.Pt.new(126.0, 74.0), soft, 0)
+            c.tri_solid(ui.canvas.Pt.new(70.0, 18.0), ui.canvas.Pt.new(126.0, 74.0), ui.canvas.Pt.new(70.0, 74.0), soft, 0)
+        })
+        ui.kit.button(mut v, "open", title, ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: tool })
+        v.text("sub", sub, ink)
+    }
+}
+
+pub fn draw_home(s: State, mut v: ui.View<Msg>) {
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(220, 233, 236, 1.0)), pad: ui.Insets.all(16.0) })
+    let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(14.0), radius: 12.0 })
+    v.row("home", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(210.0), gap: 10.0 }) { mut v =>
+            v.text("logo", "✂ BloodCut", ink)
+            v.col("account", ui.Box { gap: 6.0, style: card }) { mut v =>
+                v.text("acc", "Proyek lokal", ink)
+                v.text("acc-sub", "Tanpa akun, tanpa watermark", ink)
             }
+            ui.kit.button(mut v, "nav-home", "⌂ Beranda", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, .Light, .GoHome)
+            v.text("nav-h", "Alat edit", ink)
+            ui.kit.button(mut v, "nav-media", "▣ Media", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 0 })
+            ui.kit.button(mut v, "nav-text", "T Teks", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 1 })
+            ui.kit.button(mut v, "nav-audio", "♪ Audio", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 2 })
+            ui.kit.button(mut v, "nav-filter", "✦ Filter", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 3 })
+            v.text("nav-h2", "Kelola", ink)
+            v.text("nav-note", "File tetap di perangkat kamu.", ink)
+        }
+        v.col("home-main", ui.Box { gap: 16.0 }) { mut v =>
+            v.col("hero", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                v.canvas("hero-bg", ui.Size { w: 900.0, h: 110.0 }, |mut c, _t| {
+                    let a = ui.Color.srgb(94, 234, 212, 1.0)
+                    let b = ui.Color.srgb(8, 145, 178, 1.0)
+                    c.tri(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(900.0, 0.0), ui.canvas.Pt.new(900.0, 110.0), a, b, b, 0)
+                    c.tri(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(900.0, 110.0), ui.canvas.Pt.new(0.0, 110.0), a, b, a, 0)
+                })
+                ui.kit.button(mut v, "new", "＋ Buat proyek", ui.kit.ButtonStyle { kind: .Primary }, .Light, .NewProject)
+            }
+            v.text("tools-h", "Alat kreatif", ink)
+            v.row("tools", ui.Box { gap: 12.0 }) { mut v =>
+                home_card(mut v, "c-media", "Media", "Tambah & susun klip", 59, 130, 246, 0)
+                home_card(mut v, "c-text", "Teks", "Judul & overlay", 249, 115, 22, 1)
+                home_card(mut v, "c-audio", "Audio", "Musik & loudness", 16, 185, 129, 2)
+                home_card(mut v, "c-filter", "Filter", "Warna suasana", 168, 85, 247, 3)
+            }
+            v.row("tools2", ui.Box { gap: 12.0 }) { mut v =>
+                home_card(mut v, "c-ratio", "Rasio", "9:16 sampai 16:9", 14, 165, 233, 4)
+                home_card(mut v, "c-export", "Ekspor", "Tanpa watermark", 244, 63, 94, 5)
+            }
+            v.text("projects-h", "Proyek  ${s.clips.len()} klip di timeline", ink)
+            if s.clips.is_empty() {
+                v.col("empty", ui.Box { gap: 6.0, align: .Center, style: card }) { mut v =>
+                    v.text("empty-t", "Belum ada proyek", ink)
+                    v.text("empty-s", "Tekan Buat proyek untuk mulai mengedit.", ink)
+                }
+            } else {
+                ui.kit.button(mut v, "continue", "Lanjutkan proyek (${s.clips.len()} klip)", ui.kit.ButtonStyle { kind: .Primary }, .Light, .NewProject)
+            }
+        }
+    }
+}
+
+pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
+    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(226, 236, 238, 1.0)), pad: ui.Insets.all(10.0) })
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
+    let stage_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(243, 247, 248, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        v.row("topbar", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "home", "✂ BloodCut", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .GoHome)
+            v.text("menu", "Menu", ink)
+            v.text("saved", s.status, ink)
+            v.text("project", "Proyek 1", ink)
+            ui.kit.button(mut v, "dry-top", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
+            ui.kit.button(mut v, "export-top", "Ekspor", ui.kit.ButtonStyle { kind: .Primary }, .Light, .Edit)
+        }
+        v.row("toolbar", ui.Box { gap: 6.0, style: panel }) { mut v =>
+            tool_tab(mut v, "t-media", "▣ Media", 0, s)
+            tool_tab(mut v, "t-audio", "♪ Audio", 2, s)
+            tool_tab(mut v, "t-text", "T Teks", 1, s)
+            tool_tab(mut v, "t-filter", "✦ Filter", 3, s)
+            tool_tab(mut v, "t-ratio", "▭ Rasio", 4, s)
+            tool_tab(mut v, "t-export", "⬆ Ekspor", 5, s)
+        }
+        v.row("main", ui.Box { gap: 8.0, h: .Fill }) { mut v =>
             v.scroll("panel", ui.Box { w: .Fixed(330.0), h: .Fill, style: panel }) { mut v =>
                 v.col("panel-inner", ui.Box { gap: 10.0 }) { mut v =>
                     if s.tool == 0 {
@@ -843,19 +971,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            v.col("stage", ui.Box { gap: 8.0 }) { mut v =>
-                v.col("preview", ui.Box { h: .Fixed(400.0), gap: 10.0, align: .Center, justify: .Center, style: preview_bg }) { mut v =>
-                    v.canvas("stage-canvas", ui.Size { w: 300.0, h: 190.0 }, |mut c, _t| {
-                        let teal = ui.Color.srgb(0, 77, 84, 1.0)
-                        let coral = ui.Color.srgb(224, 122, 95, 1.0)
-                        let cream = ui.Color.srgb(244, 241, 222, 1.0)
-                        c.tri(ui.canvas.Pt.new(0.0, 190.0), ui.canvas.Pt.new(300.0, 190.0), ui.canvas.Pt.new(300.0, 0.0), teal, coral, teal, 0)
-                        c.tri(ui.canvas.Pt.new(0.0, 190.0), ui.canvas.Pt.new(300.0, 0.0), ui.canvas.Pt.new(0.0, 0.0), teal, teal, coral, 0)
-                        c.tri_solid(ui.canvas.Pt.new(132.0, 62.0), ui.canvas.Pt.new(132.0, 128.0), ui.canvas.Pt.new(188.0, 95.0), cream, 0)
+            v.col("stage", ui.Box { gap: 8.0, style: stage_bg }) { mut v =>
+                v.text("stage-h", "Pemutar", ink)
+                v.col("preview", ui.Box { h: .Fixed(360.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                    v.canvas("stage-canvas", ui.Size { w: 420.0, h: 236.0 }, |mut c, _t| {
+                        let teal = ui.Color.srgb(13, 148, 136, 1.0)
+                        let sky = ui.Color.srgb(186, 230, 253, 1.0)
+                        let cream = ui.Color.srgb(255, 255, 255, 1.0)
+                        c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), teal, sky, teal, 0)
+                        c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), ui.canvas.Pt.new(0.0, 0.0), teal, teal, sky, 0)
+                        c.tri_solid(ui.canvas.Pt.new(188.0, 82.0), ui.canvas.Pt.new(188.0, 154.0), ui.canvas.Pt.new(252.0, 118.0), cream, 0)
                     })
                     if s.clips.is_empty() {
-                        v.text("p-empty", "Preview", ui.StyleId.none())
-                        v.text("p-hint", "Tambah klip untuk mulai mengedit.", ui.StyleId.none())
+                        v.text("p-empty", "Tambah klip untuk mulai mengedit.", ink)
                     } else {
                         let cursor: f64 = 0.0
                         let current_name = base_name(s.clips[0].path)
@@ -866,41 +994,66 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                             }
                             cursor += clip_len(c)
                         }
-                        v.text("p-clip", current_name, ui.StyleId.none())
-                        v.text("p-ratio", "Kanvas ${frame_name(s.frame)} • ${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ui.StyleId.none())
+                        v.text("p-clip", current_name, ink)
                         if !s.title.trim().is_empty() && s.playhead < 3.0 {
-                            v.text("p-title", s.title, ui.StyleId.none())
+                            v.text("p-title", s.title, ink)
                         }
                         for idx in 0..s.texts.len() {
                             let item = s.texts[idx]
                             if s.playhead >= parse_time(item.start) && s.playhead <= parse_time(item.end) {
-                                v.text("p-text-$idx", item.text, ui.StyleId.none())
+                                v.text("p-text-$idx", item.text, ink)
                             }
                         }
                     }
                 }
                 v.row("transport", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    ui.kit.button(mut v, "play", if s.playing { "⏸ Jeda" } else { "▶ Putar" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .PlayPause)
-                    ui.kit.slider(mut v, "seek", "Playhead", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 360.0 }, .Dark, |val| .Seek { value: val })
-                    v.text("time", "${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ui.StyleId.none())
+                    v.text("time", "${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ink)
+                    ui.kit.button(mut v, "play", if s.playing { "⏸" } else { "▶" }, ui.kit.ButtonStyle { kind: .Primary }, .Light, .PlayPause)
+                    ui.kit.slider(mut v, "seek", "Playhead", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 300.0 }, .Light, |val| .Seek { value: val })
+                    v.text("canvas-ratio", "Kanvas ${frame_name(s.frame)}", ink)
                 }
-                v.text("status", s.status, ui.StyleId.none())
-                v.text("preview-cmd", preview(s), ui.StyleId.none())
+                v.text("preview-cmd", preview(s), ink)
                 if !s.log.is_empty() {
-                    v.text("log", s.log, ui.StyleId.none())
+                    v.text("log", s.log, ink)
+                }
+            }
+            v.scroll("props", ui.Box { w: .Fixed(270.0), h: .Fill, style: panel }) { mut v =>
+                v.col("props-inner", ui.Box { gap: 10.0 }) { mut v =>
+                    v.text("props-tabs", "Video   Audio   Kecepatan   Efek", ink)
+                    if s.selected < s.clips.len() {
+                        let c = s.clips[s.selected]
+                        v.text("props-clip", base_name(c.path), ink)
+                        v.text("props-dur", "Durasi klip ${fmt_time(clip_len(c))} • total ${fmt_time(total_len(s))}", ink)
+                        v.field("p-from", "Trim dari (0:05)", c.from_s, ui.FieldSpec { style: field_style }, |move val| .SetClipFrom { value: move val })
+                        v.field("p-to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec { style: field_style }, |move val| .SetClipTo { value: move val })
+                        v.row("props-ops", ui.Box { gap: 8.0 }) { mut v =>
+                            ui.kit.button(mut v, "p-split", "✂ Split", ui.kit.ButtonStyle {}, .Light, .SplitClip)
+                            ui.kit.button(mut v, "p-dup", "Duplikat", ui.kit.ButtonStyle {}, .Light, .DuplicateClip)
+                            ui.kit.button(mut v, "p-del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Light, .DeleteClip)
+                        }
+                    } else {
+                        v.text("props-empty", "Pilih klip di timeline.", ink)
+                    }
+                    ui.kit.slider(mut v, "p-speed", "Kecepatan ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 220.0 }, .Light, |val| .SetSpeed { value: val })
+                    ui.kit.slider(mut v, "p-mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 220.0 }, .Light, |val| .SetMusicVolume { value: val })
+                    ui.kit.switch(mut v, "p-lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Light)
+                    v.text("props-out-h", "Ekspor", ink)
+                    v.field("p-output", "hasil.mp4", s.output, ui.FieldSpec { style: field_style }, |move val| .SetOutput { value: move val })
+                    ui.kit.switch(mut v, "p-overwrite", "Timpa output", s.overwrite, .FlipOverwrite, .Light)
+                    ui.kit.button(mut v, "p-export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
                 }
             }
         }
         v.col("timeline", ui.Box { gap: 6.0, style: panel }) { mut v =>
             v.row("ruler", ui.Box { gap: 10.0 }) { mut v =>
-                v.text("ruler-label", "Timeline", ui.StyleId.none())
-                v.text("ruler-time", "playhead ${fmt_time(s.playhead)} • total ${fmt_time(total_len(s))}", ui.StyleId.none())
-                ui.kit.button(mut v, "split-tl", "Split", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .SplitClip)
+                v.text("ruler-label", "Timeline", ink)
+                v.text("ruler-time", "playhead ${fmt_time(s.playhead)} • total ${fmt_time(total_len(s))}", ink)
+                ui.kit.button(mut v, "split-tl", "✂ Split", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .SplitClip)
             }
             v.row("video-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text("vt-label", "Video", ui.StyleId.none())
+                v.text("vt-label", "Video", ink)
                 if s.clips.is_empty() {
-                    v.text("vt-empty", "— kosong —", ui.StyleId.none())
+                    v.text("vt-empty", "— kosong —", ink)
                 }
                 for idx in 0..s.clips.len() {
                     let c = s.clips[idx]
@@ -908,47 +1061,65 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     let width = if w < 84.0 { 84.0 } else if w > 280.0 { 280.0 } else { w }
                     let kind = if idx == s.selected { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
                     v.col_ix(idx, ui.Box { w: .Fixed(width) }) { mut v =>
-                        ui.kit.button(mut v, "clip", "${base_name(c.path)} ${fmt_time(clip_len(c))}", ui.kit.ButtonStyle { kind: kind, fill: true }, .Dark, .SelectClip { item: idx })
+                        ui.kit.button(mut v, "clip", "${base_name(c.path)} ${fmt_time(clip_len(c))}", ui.kit.ButtonStyle { kind: kind, fill: true }, .Light, .SelectClip { item: idx })
                     }
                 }
             }
             v.row("text-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text("tt-label", "Teks", ui.StyleId.none())
+                v.text("tt-label", "Teks", ink)
                 if s.texts.is_empty() && s.title.trim().is_empty() {
-                    v.text("tt-empty", "—", ui.StyleId.none())
+                    v.text("tt-empty", "—", ink)
                 }
                 if !s.title.trim().is_empty() {
-                    v.text("tt-title", "[Judul] ${s.title}", ui.StyleId.none())
+                    v.text("tt-title", "[Judul] ${s.title}", ink)
                 }
                 for idx in 0..s.texts.len() {
                     let item = s.texts[idx]
-                    v.text("tt-$idx", "[${item.start}–${item.end}] ${item.text}", ui.StyleId.none())
+                    v.text("tt-$idx", "[${item.start}–${item.end}] ${item.text}", ink)
                 }
             }
             v.row("audio-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.text("at-label", "Audio", ui.StyleId.none())
+                v.text("at-label", "Audio", ink)
                 if s.mute {
-                    v.text("at-mute", "tanpa suara", ui.StyleId.none())
+                    v.text("at-mute", "tanpa suara", ink)
                 } else if !s.music.trim().is_empty() {
-                    v.text("at-music", "♪ ${base_name(s.music)}", ui.StyleId.none())
+                    v.text("at-music", "♪ ${base_name(s.music)}", ink)
                 } else {
-                    v.text("at-orig", "suara asli klip", ui.StyleId.none())
+                    v.text("at-orig", "suara asli klip", ink)
                 }
             }
         }
     }
 }
 
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.screen == 0 {
+        draw_home(s, mut v)
+    } else {
+        draw_editor(s, mut v)
+    }
+}
+
 pub fn initial_state(args: Vec<str>) -> State {
     let s = State {}
     let positional: Vec<str> = []
+    let skip_next = false
     for a in args {
+        if skip_next {
+            skip_next = false
+            continue
+        }
+        if a == "--headless-render" || a == "--frames" {
+            skip_next = true
+            continue
+        }
         if !a.starts_with("--") {
             positional.push(a.clone())
         }
     }
     if positional.len() > 0 {
         s.clips.push(Clip { path: positional[0].clone() })
+        s.screen = 1
     }
     if positional.len() > 1 {
         s.output = positional[1].clone()
@@ -1033,8 +1204,8 @@ test "parse durasi probe dan waktu" {
 
 test "editor tergambar headless dan alat bekerja" {
     let w = ui.Scene.open<Msg>(64, 1280.0, 820.0)
-    let sh = ui.Window.headless(.Dark)
-    let app = State { clips: [Clip { path: "a.mp4", dur: 10.0 }, Clip { path: "b.mp4", dur: 6.0 }] }
+    let sh = ui.Window.headless(.Light)
+    let app = State { screen: 1, clips: [Clip { path: "a.mp4", dur: 10.0 }, Clip { path: "b.mp4", dur: 6.0 }] }
     let text = ui.OutlineText {}
     let _ = w.step_with(app, mut sh, text, draw)
     let _ = w.step_with(app, mut sh, text, draw)

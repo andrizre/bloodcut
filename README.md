@@ -14,7 +14,13 @@ peringatan (`!`) bila ada yang tidak beres.
 
 ![BloodCut GUI](samples/gui.png)
 
-## GUI editor (pkg/ui, ala CapCut)
+## GUI editor (pkg/ui, ala CapCut/CanCut)
+
+Tampilannya terinspirasi [CanCut](https://github.com/thumanggors/cancut):
+tema terang, beranda dengan hero "Buat proyek" dan kartu alat kreatif,
+editor dengan toolbar atas, panel pustaka kiri, pemutar tengah, dan panel
+properti kanan. Kode BloodCut ditulis sendiri dalam Blood; tidak ada kode
+CanCut (GPL-3.0) yang disalin.
 
 Mekanik ffmpeg-skill dijadikan editor manual yang user tentukan sendiri,
 bukan agent: toolbar **Media / Teks / Audio / Filter / Rasio / Ekspor**,
@@ -47,7 +53,7 @@ memutar frame video asli; selama encode jendela bisa membeku.
 ### Paket Arch Linux (.pkg.tar.zst)
 
 ```bash
-sudo pacman -U bloodcut-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U bloodcut-0.2.1-1-x86_64.pkg.tar.zst
 bloodcut-gui
 ```
 
