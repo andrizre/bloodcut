@@ -121,7 +121,7 @@ pub struct State {
     preview_h: u64 = 36,
     preview_at: f64 = -10.0,
     busy: bool = false,
-    status: str = "Tambah klip dari panel Media, susun di timeline, lalu Ekspor.",
+    status: str = "Mulai dengan memilih video, atur seperlunya, lalu simpan.",
     log: str = "",
 }
 
@@ -596,7 +596,8 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 s.status = "Captions: ${base_name(picked2)}"
             } else {
                 s.new_clip = picked2.clone()
-                s.status = "Klip dipilih — tekan Tambah klip."
+                s.status = "Membaca video…"
+                cmds.after(std.time.millis(50), .RunAddClip)
             }
         }
         .SelectClip { item } => {
@@ -789,48 +790,63 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
 
 // ---------- tampilan ----------
 
+pub fn text_style(mut v: ui.View<Msg>, size: f32, r: u8, g: u8, b: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.srgb(r, g, b, 1.0)), font: ui.Font { size_pt: size } })
+}
+
+pub fn input_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.srgb(244, 244, 246, 1.0)), color: .Some(ui.Color.srgb(28, 28, 33, 1.0)), border: .Some(ui.Color.srgb(216, 216, 222, 1.0)), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(9.0) })
+}
+
+pub fn heading(mut v: ui.View<Msg>, title: str, hint: str) {
+    let big = text_style(mut v, 17.0, 28, 28, 33)
+    let muted = text_style(mut v, 11.0, 105, 105, 116)
+    v.text("h", title, big)
+    v.text("h-hint", hint, muted)
+}
+
 pub fn tool_button(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
     let kind = if s.tool == idx { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
     ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, fill: true }, .Light, .SetTool { item: idx })
 }
 
 pub fn panel_media(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(28, 28, 33, 1.0)) })
+    let field_style = input_style(mut v)
 
-    v.text("h", "Media", ink)
-    v.field("newclip", "path/ke/video.mp4", s.new_clip, ui.FieldSpec { style: field_style }, |move val| .SetNewClip { value: move val })
+    heading(mut v, "Media", "Tambahkan video, lalu potong bagian yang dipakai.")
+    v.field("newclip", "Atau tempel lokasi file di sini", s.new_clip, ui.FieldSpec { style: field_style }, |move val| .SetNewClip { value: move val })
     v.row("addrow", ui.Box { gap: 8.0 }) { mut v =>
-        ui.kit.button(mut v, "pick", "Pilih file…", ui.kit.ButtonStyle {}, .Light, .PickMedia)
-        ui.kit.button(mut v, "add", "Tambah klip", ui.kit.ButtonStyle { kind: .Primary }, .Light, .AddClip)
+        ui.kit.button(mut v, "pick", "Pilih video…", ui.kit.ButtonStyle {}, .Light, .PickMedia)
+        ui.kit.button(mut v, "add", "Tambah dari lokasi", ui.kit.ButtonStyle { kind: .Primary }, .Light, .AddClip)
     }
     if s.selected < s.clips.len() {
         let c = s.clips[s.selected]
         v.text("sel", "Klip terpilih: ${base_name(c.path)} (${fmt_time(clip_len(c))})", ink)
         v.row("trim", ui.Box { gap: 8.0 }) { mut v =>
-            v.field("from", "Trim dari (0:05)", c.from_s, ui.FieldSpec { style: field_style }, |move val| .SetClipFrom { value: move val })
-            v.field("to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec { style: field_style }, |move val| .SetClipTo { value: move val })
+            v.field("from", "Mulai dari (0:05)", c.from_s, ui.FieldSpec { style: field_style }, |move val| .SetClipFrom { value: move val })
+            v.field("to", "Sampai (0:12)", c.to_s, ui.FieldSpec { style: field_style }, |move val| .SetClipTo { value: move val })
         }
         v.row("ops1", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "split", "Split di playhead", ui.kit.ButtonStyle {}, .Light, .SplitClip)
+            ui.kit.button(mut v, "split", "Potong di sini", ui.kit.ButtonStyle {}, .Light, .SplitClip)
             ui.kit.button(mut v, "dup", "Duplikat", ui.kit.ButtonStyle {}, .Light, .DuplicateClip)
         }
         v.row("ops2", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "left", "← Geser", ui.kit.ButtonStyle {}, .Light, .MoveClipLeft)
-            ui.kit.button(mut v, "right", "Geser →", ui.kit.ButtonStyle {}, .Light, .MoveClipRight)
+            ui.kit.button(mut v, "left", "← Majukan", ui.kit.ButtonStyle {}, .Light, .MoveClipLeft)
+            ui.kit.button(mut v, "right", "Mundurkan →", ui.kit.ButtonStyle {}, .Light, .MoveClipRight)
             ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Light, .DeleteClip)
         }
-        ui.kit.button(mut v, "probe", "Probe klip ini", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .Probe)
+        ui.kit.button(mut v, "probe", "Lihat info video", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .Probe)
     } else {
         v.text("empty", "Belum ada klip. Tambah video pertama kamu.", ink)
     }
 }
 
 pub fn panel_text(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(28, 28, 33, 1.0)) })
+    let field_style = input_style(mut v)
 
-    v.text("h", "Teks", ink)
+    heading(mut v, "Teks", "Judul pembuka, tulisan di video, atau subtitle.")
     v.field("title", "Judul pembuka (3 dtk pertama)", s.title, ui.FieldSpec { style: field_style }, |move val| .SetTitle { value: move val })
     v.field("newtext", "Teks overlay", s.new_text, ui.FieldSpec { style: field_style }, |move val| .SetNewText { value: move val })
     v.row("texttime", ui.Box { gap: 8.0 }) { mut v =>
@@ -845,21 +861,20 @@ pub fn panel_text(s: State, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DeleteText { item: idx })
         }
     }
-    v.field("captions", "Captions .srt (satu klip)", s.captions, ui.FieldSpec { style: field_style }, |move val| .SetCaptions { value: move val })
-    ui.kit.button(mut v, "pickcap", "Pilih captions…", ui.kit.ButtonStyle {}, .Light, .PickCaptions)
+    v.field("captions", "File subtitle .srt (khusus 1 klip)", s.captions, ui.FieldSpec { style: field_style }, |move val| .SetCaptions { value: move val })
+    ui.kit.button(mut v, "pickcap", "Pilih subtitle…", ui.kit.ButtonStyle {}, .Light, .PickCaptions)
 }
 
 pub fn panel_audio(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let field_style = input_style(mut v)
 
-    v.text("h", "Audio", ink)
+    heading(mut v, "Audio", "Musik latar dan kualitas suara.")
     v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec { style: field_style }, |move val| .SetMusic { value: move val })
     ui.kit.button(mut v, "pickmusic", "Pilih musik…", ui.kit.ButtonStyle {}, .Light, .PickMusic)
     ui.kit.slider(mut v, "mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 260.0 }, .Light, |val| .SetMusicVolume { value: val })
-    ui.kit.slider(mut v, "gain", "Gain suara (dB)", s.gain, ui.kit.SliderSpec { min: -12.0, max: 12.0, step: 1.0, width: 260.0 }, .Light, |val| .SetGain { value: val })
-    ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Light)
-    ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Light)
+    ui.kit.slider(mut v, "gain", "Volume suara asli (dB)", s.gain, ui.kit.SliderSpec { min: -12.0, max: 12.0, step: 1.0, width: 260.0 }, .Light, |val| .SetGain { value: val })
+    ui.kit.switch(mut v, "lufs", "Samakan volume (standar YouTube)", s.lufs, .FlipLufs, .Light)
+    ui.kit.switch(mut v, "clean", "Kurangi dengung dan noise", s.clean, .FlipClean, .Light)
     ui.kit.switch(mut v, "nopauses", "Buang jeda senyap (satu klip)", s.no_pauses, .FlipNoPauses, .Light)
     ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Light)
 }
@@ -883,10 +898,8 @@ pub fn filter_card(mut v: ui.View<Msg>, idx: u64, name: str, r: u8, g: u8, b: u8
 }
 
 pub fn panel_filter(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
     
-    v.text("h", "Filter", ink)
-    v.text("hint", "Dipasang ke klip terpilih. Klik lagi untuk melepas.", ink)
+    heading(mut v, "Filter", "Pilih suasana warna, lalu atur halus.")
     v.row("frow1", ui.Box { gap: 8.0 }) { mut v =>
         filter_card(mut v, 0, "Normal", 135, 206, 235, s)
         filter_card(mut v, 1, "Cerah", 255, 213, 128, s)
@@ -905,23 +918,21 @@ pub fn panel_filter(s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn panel_ratio(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
     
-    v.text("h", "Rasio kanvas", ink)
+    heading(mut v, "Rasio", "9:16 untuk Shorts/Reels, 16:9 untuk YouTube.")
     ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 300.0, .Light, |i| .SetFrame { item: i })
-    ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Light)
-    v.text("hint", "9:16 untuk TikTok/Shorts/Reels, 16:9 untuk YouTube.", ink)
+    ui.kit.switch(mut v, "bars", "Beri bingkai, jangan potong gambar", s.bars, .FlipBars, .Light)
 }
 
 pub fn panel_export(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(28, 28, 33, 1.0)) })
+    let field_style = input_style(mut v)
 
-    v.text("h", "Ekspor", ink)
-    v.field("output", "hasil.mp4", s.output, ui.FieldSpec { style: field_style }, |move val| .SetOutput { value: move val })
+    heading(mut v, "Ekspor", "Simpan hasil akhir. File asli tidak diubah.")
+    v.field("output", "Nama file, mis. hasil.mp4", s.output, ui.FieldSpec { style: field_style }, |move val| .SetOutput { value: move val })
     ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Light)
-    ui.kit.button(mut v, "export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
-    ui.kit.button(mut v, "dry", "Dry-run (lihat perintah ffmpeg)", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
+    ui.kit.button(mut v, "export", "Simpan video", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
+    ui.kit.button(mut v, "dry", "Lihat perintah FFmpeg", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
     v.text("dur", "Durasi timeline: ${fmt_time(total_len(s))} • ${s.clips.len()} klip • ${s.texts.len()} teks", ink)
     v.text("cmd", preview(s), ink)
 }
@@ -931,114 +942,64 @@ pub fn tool_tab(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
     ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind }, .Light, .SetTool { item: idx })
 }
 
-pub fn home_card(mut v: ui.View<Msg>, key: str, title: str, sub: str, r: u8, g: u8, b: u8, tool: u64) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    
-    v.col(key, ui.Box { w: .Fixed(196.0), gap: 6.0 }) { mut v =>
-        v.canvas("card", ui.Size { w: 196.0, h: 92.0 }, |mut c, _t| {
-            let base = ui.Color.srgb(r, g, b, 1.0)
-            let soft = ui.Color.srgb(255, 255, 255, 0.35)
-            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(196.0, 0.0), ui.canvas.Pt.new(196.0, 92.0), base, 0)
-            c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(196.0, 92.0), ui.canvas.Pt.new(0.0, 92.0), base, 0)
-            c.tri_solid(ui.canvas.Pt.new(70.0, 18.0), ui.canvas.Pt.new(126.0, 18.0), ui.canvas.Pt.new(126.0, 74.0), soft, 0)
-            c.tri_solid(ui.canvas.Pt.new(70.0, 18.0), ui.canvas.Pt.new(126.0, 74.0), ui.canvas.Pt.new(70.0, 74.0), soft, 0)
-        })
-        ui.kit.button(mut v, "open", title, ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: tool })
-        v.text("sub", sub, ink)
-    }
-}
-
 pub fn draw_home(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    
-    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(220, 233, 236, 1.0)), pad: ui.Insets.all(16.0) })
-    let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(14.0), radius: 12.0 })
-    v.row("home", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
-        v.col("sidebar", ui.Box { w: .Fixed(210.0), gap: 10.0 }) { mut v =>
-            v.text("logo", "✂ BloodCut", ink)
-            v.col("account", ui.Box { gap: 6.0, style: card }) { mut v =>
-                v.text("acc", "Proyek lokal", ink)
-                v.text("acc-sub", "Tanpa akun, tanpa watermark", ink)
-            }
-            ui.kit.button(mut v, "nav-home", "⌂ Beranda", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, .Light, .GoHome)
-            v.text("nav-h", "Alat edit", ink)
-            ui.kit.button(mut v, "nav-media", "▣ Media", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 0 })
-            ui.kit.button(mut v, "nav-text", "T Teks", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 1 })
-            ui.kit.button(mut v, "nav-audio", "♪ Audio", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 2 })
-            ui.kit.button(mut v, "nav-filter", "✦ Filter", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .SetTool { item: 3 })
-            v.text("nav-h2", "Kelola", ink)
-            v.text("nav-note", "File tetap di perangkat kamu.", ink)
+    let title = text_style(mut v, 30.0, 28, 28, 33)
+    let body = text_style(mut v, 13.0, 90, 90, 102)
+    let step = text_style(mut v, 15.0, 28, 28, 33)
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(244, 244, 246, 1.0)), pad: ui.Insets.all(48.0) })
+    let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(20.0), radius: 12.0 })
+    v.col("home", ui.Box { h: .Fill, gap: 20.0, align: .Center, justify: .Center, style: root }) { mut v =>
+        v.text("logo", "✂ BloodCut", title)
+        v.text("tagline", "Edit video di perangkat sendiri. Tanpa akun, tanpa watermark.", body)
+        if s.clips.is_empty() {
+            ui.kit.button(mut v, "new", "＋ Buat proyek", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Light, .NewProject)
+        } else {
+            ui.kit.button(mut v, "new", "Lanjutkan proyek (${s.clips.len()} klip)", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Light, .NewProject)
         }
-        v.col("home-main", ui.Box { gap: 16.0 }) { mut v =>
-            v.col("hero", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
-                v.canvas("hero-bg", ui.Size { w: 900.0, h: 110.0 }, |mut c, _t| {
-                    let a = ui.Color.srgb(94, 234, 212, 1.0)
-                    let b = ui.Color.srgb(8, 145, 178, 1.0)
-                    c.tri(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(900.0, 0.0), ui.canvas.Pt.new(900.0, 110.0), a, b, b, 0)
-                    c.tri(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(900.0, 110.0), ui.canvas.Pt.new(0.0, 110.0), a, b, a, 0)
-                })
-                ui.kit.button(mut v, "new", "＋ Buat proyek", ui.kit.ButtonStyle { kind: .Primary }, .Light, .NewProject)
+        v.row("steps", ui.Box { w: .Fixed(720.0), gap: 12.0 }) { mut v =>
+            v.col("s1", ui.Box { w: .Fixed(232.0), gap: 6.0, style: card }) { mut v =>
+                v.text("t", "1. Pilih video", step)
+                v.text("d", "Satu atau beberapa klip.", body)
             }
-            v.text("tools-h", "Alat kreatif", ink)
-            v.row("tools", ui.Box { gap: 12.0 }) { mut v =>
-                home_card(mut v, "c-media", "Media", "Tambah & susun klip", 59, 130, 246, 0)
-                home_card(mut v, "c-text", "Teks", "Judul & overlay", 249, 115, 22, 1)
-                home_card(mut v, "c-audio", "Audio", "Musik & loudness", 16, 185, 129, 2)
-                home_card(mut v, "c-filter", "Filter", "Warna suasana", 168, 85, 247, 3)
+            v.col("s2", ui.Box { w: .Fixed(232.0), gap: 6.0, style: card }) { mut v =>
+                v.text("t", "2. Atur", step)
+                v.text("d", "Potong, teks, musik, filter.", body)
             }
-            v.row("tools2", ui.Box { gap: 12.0 }) { mut v =>
-                home_card(mut v, "c-ratio", "Rasio", "9:16 sampai 16:9", 14, 165, 233, 4)
-                home_card(mut v, "c-export", "Ekspor", "Tanpa watermark", 244, 63, 94, 5)
-            }
-            v.text("projects-h", "Proyek  ${s.clips.len()} klip di timeline", ink)
-            if s.clips.is_empty() {
-                v.col("empty", ui.Box { gap: 6.0, align: .Center, style: card }) { mut v =>
-                    v.text("empty-t", "Belum ada proyek", ink)
-                    v.text("empty-s", "Tekan Buat proyek untuk mulai mengedit.", ink)
-                }
-            } else {
-                ui.kit.button(mut v, "continue", "Lanjutkan proyek (${s.clips.len()} klip)", ui.kit.ButtonStyle { kind: .Primary }, .Light, .NewProject)
+            v.col("s3", ui.Box { w: .Fixed(232.0), gap: 6.0, style: card }) { mut v =>
+                v.text("t", "3. Simpan", step)
+                v.text("d", "Hasil dicek otomatis.", body)
             }
         }
     }
 }
 
 pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(31, 41, 51, 1.0)) })
-    let field_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(238, 242, 243, 1.0)), color: .Some(ui.Color.srgb(31, 41, 51, 1.0)), radius: 8.0, pad: ui.Insets.all(8.0) })
+    let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(28, 28, 33, 1.0)) })
 
-    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(226, 236, 238, 1.0)), pad: ui.Insets.all(10.0) })
-    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
-    let stage_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(243, 247, 248, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
-    v.row("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.col("sidebar", ui.Box { w: .Fixed(168.0), gap: 10.0 }) { mut v =>
-            v.text("logo", "✂ BloodCut", ink)
-            v.col("account", ui.Box { gap: 6.0, style: panel }) { mut v =>
-                v.text("acc", "Proyek lokal", ink)
-                v.text("acc-sub", "Tanpa akun, tanpa watermark", ink)
-            }
-            ui.kit.button(mut v, "nav-home", "⌂ Beranda", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .GoHome)
-            v.text("nav-h", "Alat edit", ink)
+    let muted = text_style(mut v, 11.0, 105, 105, 116)
+    let strong = text_style(mut v, 14.0, 28, 28, 33)
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(236, 236, 240, 1.0)), pad: ui.Insets.all(10.0) })
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(14.0), radius: 10.0 })
+    let stage_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(250, 250, 251, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
+    v.row("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(116.0), h: .Fill, gap: 6.0, style: panel }) { mut v =>
             tool_tab(mut v, "nav-media", "▣ Media", 0, s)
             tool_tab(mut v, "nav-text", "T Teks", 1, s)
             tool_tab(mut v, "nav-audio", "♪ Audio", 2, s)
             tool_tab(mut v, "nav-filter", "✦ Filter", 3, s)
             tool_tab(mut v, "nav-ratio", "▭ Rasio", 4, s)
             tool_tab(mut v, "nav-export", "⬆ Ekspor", 5, s)
-            v.text("nav-note", "File tetap di perangkat kamu.", ink)
         }
         v.col("editor-main", ui.Box { gap: 8.0 }) { mut v =>
-        v.row("topbar", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            ui.kit.button(mut v, "home", "✂ BloodCut", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .GoHome)
-            v.text("menu", "Menu", ink)
-            v.text("saved", s.status, ink)
-            v.text("project", "Proyek 1", ink)
-            ui.kit.button(mut v, "dry-top", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
-            ui.kit.button(mut v, "export-top", "Ekspor", ui.kit.ButtonStyle { kind: .Primary }, .Light, .Edit)
+        v.row("topbar", ui.Box { gap: 14.0, align: .Center, style: panel }) { mut v =>
+            ui.kit.button(mut v, "home", "← Beranda", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .GoHome)
+            v.text("saved", s.status, strong)
+            v.spacer("push", .Fill, .Hug)
+            ui.kit.button(mut v, "export-top", "Simpan video", ui.kit.ButtonStyle { kind: .Primary, disabled: s.clips.is_empty() || s.busy }, .Light, .Edit)
         }
         v.row("main", ui.Box { gap: 8.0, h: .Fill }) { mut v =>
-            v.scroll("panel", ui.Box { w: .Fixed(330.0), h: .Fill, style: panel }) { mut v =>
-                v.col("panel-inner", ui.Box { gap: 10.0 }) { mut v =>
+            v.scroll("panel", ui.Box { w: .Fixed(320.0), h: .Fill, style: panel }) { mut v =>
+                v.col("panel-inner", ui.Box { gap: 12.0 }) { mut v =>
                     if s.tool == 0 {
                         panel_media(s, mut v)
                     } else if s.tool == 1 {
@@ -1055,7 +1016,6 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.col("stage", ui.Box { gap: 8.0, style: stage_bg }) { mut v =>
-                v.text("stage-h", "Pemutar", ink)
                 v.col("preview", ui.Box { h: .Fixed(380.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
                     if s.preview.is_empty() {
                         v.canvas("stage-canvas", ui.Size { w: 420.0, h: 236.0 }, |mut c, _t| {
@@ -1091,7 +1051,8 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
                         }
                     }
                     if s.clips.is_empty() {
-                        v.text("p-empty", "Tambah klip untuk mulai mengedit.", ink)
+                        v.text("p-empty", "Belum ada video.", muted)
+                        ui.kit.button(mut v, "p-pick", "Pilih video…", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Light, .PickMedia)
                     } else {
                         let cursor: f64 = 0.0
                         let current_name = base_name(s.clips[0].path)
@@ -1117,50 +1078,37 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
                 v.row("transport", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                     v.text("time", "${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ink)
                     ui.kit.button(mut v, "play", if s.playing { "⏸" } else { "▶" }, ui.kit.ButtonStyle { kind: .Primary }, .Light, .PlayPause)
-                    ui.kit.slider(mut v, "seek", "Playhead", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 300.0 }, .Light, |val| .Seek { value: val })
+                    ui.kit.slider(mut v, "seek", "Posisi", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 240.0 }, .Light, |val| .Seek { value: val })
                     v.text("canvas-ratio", "Kanvas ${frame_name(s.frame)}", ink)
                 }
                 if !s.log.is_empty() {
                     v.text("log", s.log, ink)
                 }
             }
-            v.scroll("props", ui.Box { w: .Fixed(270.0), h: .Fill, style: panel }) { mut v =>
-                v.col("props-inner", ui.Box { gap: 10.0 }) { mut v =>
-                    v.text("props-tabs", "Video   Audio   Kecepatan   Efek", ink)
-                    if s.selected < s.clips.len() {
+            if s.selected < s.clips.len() {
+                v.scroll("props", ui.Box { w: .Fixed(240.0), h: .Fill, style: panel }) { mut v =>
+                    v.col("props-inner", ui.Box { gap: 12.0 }) { mut v =>
                         let c = s.clips[s.selected]
-                        v.text("props-clip", base_name(c.path), ink)
-                        v.text("props-dur", "Durasi klip ${fmt_time(clip_len(c))} • total ${fmt_time(total_len(s))}", ink)
-                        v.field("p-from", "Trim dari (0:05)", c.from_s, ui.FieldSpec { style: field_style }, |move val| .SetClipFrom { value: move val })
-                        v.field("p-to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec { style: field_style }, |move val| .SetClipTo { value: move val })
-                        v.row("props-ops", ui.Box { gap: 8.0 }) { mut v =>
-                            ui.kit.button(mut v, "p-split", "✂ Split", ui.kit.ButtonStyle {}, .Light, .SplitClip)
-                            ui.kit.button(mut v, "p-dup", "Duplikat", ui.kit.ButtonStyle {}, .Light, .DuplicateClip)
-                            ui.kit.button(mut v, "p-del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Light, .DeleteClip)
-                        }
-                    } else {
-                        v.text("props-empty", "Pilih klip di timeline.", ink)
+                        v.text("props-h", "Klip terpilih", strong)
+                        v.text("props-clip", base_name(c.path), muted)
+                        v.text("props-dur", "Durasi ${fmt_time(clip_len(c))} dari total ${fmt_time(total_len(s))}", muted)
+                        ui.kit.slider(mut v, "p-speed", "Kecepatan semua klip ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 190.0 }, .Light, |val| .SetSpeed { value: val })
+                        ui.kit.button(mut v, "p-split", "✂ Potong di sini", ui.kit.ButtonStyle { fill: true }, .Light, .SplitClip)
+                        ui.kit.button(mut v, "p-dup", "Duplikat", ui.kit.ButtonStyle { fill: true }, .Light, .DuplicateClip)
+                        ui.kit.button(mut v, "p-del", "Hapus klip", ui.kit.ButtonStyle { kind: .Danger, fill: true }, .Light, .DeleteClip)
                     }
-                    ui.kit.slider(mut v, "p-speed", "Kecepatan ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 220.0 }, .Light, |val| .SetSpeed { value: val })
-                    ui.kit.slider(mut v, "p-mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 220.0 }, .Light, |val| .SetMusicVolume { value: val })
-                    ui.kit.switch(mut v, "p-lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Light)
-                    v.text("props-out-h", "Ekspor", ink)
-                    v.field("p-output", "hasil.mp4", s.output, ui.FieldSpec { style: field_style }, |move val| .SetOutput { value: move val })
-                    ui.kit.switch(mut v, "p-overwrite", "Timpa output", s.overwrite, .FlipOverwrite, .Light)
-                    ui.kit.button(mut v, "p-export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
                 }
             }
         }
         v.col("timeline", ui.Box { gap: 6.0, style: panel }) { mut v =>
             v.row("ruler", ui.Box { gap: 10.0 }) { mut v =>
                 v.text("ruler-label", "Timeline", ink)
-                v.text("ruler-time", "playhead ${fmt_time(s.playhead)} • total ${fmt_time(total_len(s))}", ink)
-                ui.kit.button(mut v, "split-tl", "✂ Split", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .SplitClip)
+                v.text("ruler-time", "Klik klip untuk memilih", muted)
             }
             v.row("video-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 v.text("vt-label", "Video", ink)
                 if s.clips.is_empty() {
-                    v.text("vt-empty", "— kosong —", ink)
+                    v.text("vt-empty", "Video yang ditambahkan muncul di sini", muted)
                 }
                 for idx in 0..s.clips.len() {
                     let c = s.clips[idx]
