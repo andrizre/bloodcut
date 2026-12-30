@@ -14,28 +14,55 @@ peringatan (`!`) bila ada yang tidak beres.
 
 ![BloodCut GUI](samples/gui.png)
 
-## GUI (pkg/ui)
+## GUI editor (pkg/ui, ala CapCut)
+
+Mekanik ffmpeg-skill dijadikan editor manual yang user tentukan sendiri,
+bukan agent: toolbar **Media / Teks / Audio / Filter / Rasio / Ekspor**,
+preview dengan playhead (Putar/Jeda/seek), dan **timeline** tiga track
+(Video, Teks, Audio) di bawah.
+
+- **Media**: pilih file (zenity/kdialog) atau ketik path, tambah klip
+  (di-probe otomatis), trim dari–sampai, **Split di playhead**, duplikat,
+  geser urutan, hapus. Klik blok klip di timeline untuk memilihnya.
+- **Teks**: judul pembuka, overlay teks berulang dengan waktu mulai–selesai,
+  captions .srt (satu klip).
+- **Audio**: musik latar + volume, gain, loudness -14 LUFS, bersihkan
+  suara, buang jeda senyap, tanpa suara.
+- **Filter**: preset Normal/Cerah/Kontras/Lembut/B-W, slider
+  kecerahan/kontras/saturasi, kecepatan, fade, crossfade antar klip.
+- **Rasio**: Asli/9:16/1:1/4:5/16:9, bars atau crop.
+- **Ekspor**: nama output, timpa atau tidak, Dry-run, log verifikasi hasil.
+
+GUI menjalankan engine `bloodcut` yang sama (dicari dari `BLOODCUT_BIN`,
+`/usr/lib/bloodcut/bloodcut`, `./bloodcut`, `~/.local/bin/bloodcut`, PATH),
+jadi hasil GUI dan CLI identik. Preview masih kanvas + playhead, belum
+memutar frame video asli; selama encode jendela bisa membeku.
 
 ```bash
-./bloodcut-gui                 # jendela native Blood pkg/ui
+./bloodcut-gui                 # editor
 ./bloodcut-gui video.mp4 hasil.mp4
-./bloodcut-gui --selftest      # tanpa jendela: perintah contoh + doctor engine
+./bloodcut-gui --selftest      # tanpa jendela
 ```
 
-Form-nya: input/output, potong dari–sampai, bentuk frame
-(Asli/9:16/1:1/4:5/16:9), judul, captions .srt, musik, switch
-bars/buang jeda/bersihkan suara/loudness -14/tanpa suara/timpa output,
-tombol Probe, Edit sekarang, dan Dry-run, plus pratinjau perintah dan log
-verifikasi hasil. GUI tidak mengedit sendiri — ia menjalankan binary
-`bloodcut` yang sama (dicari dari `BLOODCUT_BIN`, `./bloodcut`,
-`../bloodcut`, `~/.local/bin/bloodcut`, lalu PATH), jadi hasil GUI dan CLI
-identik. Selama encode jendela bisa membeku; itu batas v1.
+### Paket Arch Linux (.pkg.tar.zst)
 
-Di Linux jendela butuh display (Wayland/X11), renderer wgpu-native v29
-(header di `/usr/local/include/webgpu`, `libwgpu_native.so` di
-`/usr/local/lib`), driver Vulkan (GPU asli atau Mesa lavapipe), dan header
-HarfBuzz/FreeType/Fontconfig saat build — tanpa itu binary tetap terbangun
-tapi jendela menolak dibuka dengan pesan jelas, dan `--selftest` tetap jalan.
+```bash
+sudo pacman -U bloodcut-0.2.0-1-x86_64.pkg.tar.zst
+bloodcut-gui
+```
+
+Paket memasang `bloodcut` + `bloodcut-gui` ke `/usr/bin`, wgpu-native
+dibundel di `/usr/lib/bloodcut` (tidak ada di repo resmi Arch), desktop
+entry + ikon. Dependensi: ffmpeg, harfbuzz, freetype2, fontconfig, wayland,
+libxkbcommon, libxcb, vulkan-icd-loader; driver Vulkan (GPU asli atau Mesa
+lavapipe) dan zenity/kdialog untuk file picker bersifat opsional tapi
+dianjurkan. Rakit ulang paketnya dengan `packaging/arch/build-package.sh`
+setelah `./build.sh`.
+
+Di Linux non-Arch jendela butuh display (Wayland/X11), renderer wgpu-native
+v29, driver Vulkan, dan header HarfBuzz/FreeType/Fontconfig saat build —
+tanpa itu binary tetap terbangun tapi jendela menolak dibuka dengan pesan
+jelas, dan `--selftest` tetap jalan.
 
 ## Cara pakai CLI
 
@@ -64,7 +91,7 @@ bloodcut redact talk.mp4 -o sensor.mp4 --x 300 --y 400 --w 200 --h 80
 Keinginan `edit` lengkap: `--from/--to/--first/--last`, `--frame 9:16|1:1|4:5|16:9`
 (`--bars` untuk pad, tanpa itu crop tengah), `--size 1280x720|720p|50%`,
 `--width`, `--for tiktok|shorts|reels|youtube|x|linkedin`, `--title`,
-`--text "ANNA@1-4"`, `--captions file.srt`, `--logo logo.png [--logo-at …]`,
+`--text "ANNA@1-4"` (boleh berulang), `--captions file.srt`, `--logo logo.png [--logo-at …]`,
 `--lufs`, `--gain`, `--clean`, `--no-pauses`, `--mute`, `--music lagu.mp3
 [--music-volume 0.25]`, `--audio baru.wav`, `--speed`, `--fade/--fade-in/--fade-out`,
 `--fps`, `--grayscale`, `--brightness/--contrast/--saturation` (persen),
@@ -109,8 +136,9 @@ FreeType/Fontconfig di Linux.
 - Belum ada: pelacakan wajah untuk crop vertikal (crop tengah/`--bars`
   saja), caption otomatis dari suara (Whisper), tone-map HDR bt2020→SDR
   (sumber HDR diperingatkan, belum diperbaiki), ducking musik otomatis
-  (volume tetap), dan audio di `grid`. GUI v1 belum punya file picker,
-  timeline, atau pratinjau video — path diketik/ditempel.
+  (volume tetap), dan audio di `grid`. GUI belum memutar frame video asli di preview (kanvas + playhead),
+  belum drag-trim di timeline (trim lewat field), dan belum ada template/
+  efek/stiker seperti CapCut.
 - `reverse` memuat seluruh klip ke memori — untuk klip pendek.
 - Loudness satu lintasan (`loudnorm`), bukan dua lintasan terukur.
 

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BloodCut
+Comment=Editor video Blood + FFmpeg
+Exec=bloodcut-gui %f
+Icon=bloodcut
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;

@@ -9,3 +9,7 @@
 
 # Sampel video besar (screenshot tetap di-commit)
 samples/*.mp4
+
+# Paket hasil rakit
+/dist/
+/hasil.mp4

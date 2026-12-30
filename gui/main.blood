@@ -1,25 +1,56 @@
-/// BloodCut GUI — jendela native pkg/ui di atas engine BloodCut CLI.
+/// BloodCut GUI — editor video manual ala CapCut, native pkg/ui.
 ///
-/// GUI tidak mengedit sendiri: ia menyusun argumen lalu menjalankan binary
-/// `bloodcut` yang sama dengan CLI (probe -> edit -> verifikasi), dan
-/// menampilkan keluaran verifikasinya di log. Satu engine, dua muka.
+/// Mekanik ffmpeg-skill (probe -> satu edit -> verifikasi) dijadikan editor
+/// yang user tentukan sendiri: timeline multi-klip, panel Media/Teks/Audio/
+/// Filter/Rasio/Ekspor, preview + playhead, split/trim/urutan klip, overlay
+/// teks, musik, filter, lalu ekspor lewat engine `bloodcut` yang sama.
 namespace bloodcut_gui
 
 pub enum Msg {
-    SetInput { value: str },
-    SetOutput { value: str },
-    SetFrom { value: str },
-    SetTo { value: str },
+    SetTool { item: u64 },
+    SetNewClip { value: str },
+    AddClip,
+    RunAddClip,
+    PickMedia,
+    PickMusic,
+    PickCaptions,
+    RunPick,
+    SelectClip { item: u64 },
+    SetClipFrom { value: str },
+    SetClipTo { value: str },
+    DeleteClip,
+    DuplicateClip,
+    MoveClipLeft,
+    MoveClipRight,
+    SplitClip,
+    SetNewText { value: str },
+    SetNewTextStart { value: str },
+    SetNewTextEnd { value: str },
+    AddText,
+    DeleteText { item: u64 },
     SetTitle { value: str },
     SetCaptions { value: str },
     SetMusic { value: str },
-    SetFrame { item: u64 },
+    SetMusicVolume { value: f32 },
+    SetGain { value: f32 },
     FlipBars,
     FlipNoPauses,
     FlipClean,
     FlipMute,
     FlipLufs,
     FlipOverwrite,
+    SetFilter { item: u64 },
+    SetBrightness { value: f32 },
+    SetContrast { value: f32 },
+    SetSaturation { value: f32 },
+    SetSpeed { value: f32 },
+    SetFade { value: f32 },
+    SetCrossfade { value: f32 },
+    SetFrame { item: u64 },
+    SetOutput { value: str },
+    PlayPause,
+    Tick,
+    Seek { value: f32 },
     Probe,
     Edit,
     DryRun,
@@ -28,24 +59,137 @@ pub enum Msg {
     RunDryRun,
 }
 
-pub struct State {
-    input: str = "",
-    output: str = "hasil.mp4",
+pub struct Clip {
+    path: str = "",
     from_s: str = "",
     to_s: str = "",
+    dur: f64 = 0.0,
+}
+
+pub struct TextItem {
+    text: str = "",
+    start: str = "0",
+    end: str = "3",
+}
+
+pub fn clone_clip(c: Clip) -> Clip {
+    Clip { path: c.path.clone(), from_s: c.from_s.clone(), to_s: c.to_s.clone(), dur: c.dur }
+}
+
+pub fn clone_text(t: TextItem) -> TextItem {
+    TextItem { text: t.text.clone(), start: t.start.clone(), end: t.end.clone() }
+}
+
+pub struct State {
+    tool: u64 = 0,
+    clips: Vec<Clip> = [],
+    selected: u64 = 0,
+    new_clip: str = "",
+    texts: Vec<TextItem> = [],
+    new_text: str = "",
+    new_text_start: str = "0",
+    new_text_end: str = "3",
     title: str = "",
     captions: str = "",
     music: str = "",
+    music_volume: f32 = 0.25,
+    gain: f32 = 0.0,
     frame: u64 = 1,
+    filter: u64 = 0,
+    brightness: f32 = 0.0,
+    contrast: f32 = 0.0,
+    saturation: f32 = 0.0,
+    speed: f32 = 1.0,
+    fade: f32 = 0.0,
+    crossfade: f32 = 0.0,
     bars: bool = false,
     no_pauses: bool = false,
     clean: bool = false,
     mute: bool = false,
     lufs: bool = true,
     overwrite: bool = false,
+    output: str = "hasil.mp4",
+    playhead: f64 = 0.0,
+    playing: bool = false,
+    picker_target: u64 = 0,
     busy: bool = false,
-    status: str = "Siap. Isi file input, lalu Probe atau Edit.",
+    status: str = "Tambah klip dari panel Media, susun di timeline, lalu Ekspor.",
     log: str = "",
+}
+
+// ---------- waktu & timeline (murni, diuji) ----------
+
+pub fn parse_time(s: str) -> f64 {
+    let t = s.trim()
+    if t.is_empty() {
+        return -1.0
+    }
+    if t.contains(":") {
+        let parts = t.split(":")
+        let total: f64 = 0.0
+        for part in parts {
+            total = total * 60.0 + (std.num.parse_f64(part.trim()) ?? -1.0)
+        }
+        return total
+    }
+    std.num.parse_f64(t) ?? -1.0
+}
+
+pub fn fmt_time(sec: f64) -> str {
+    let a = if sec < 0.0 { 0.0 } else { sec }
+    let m = (a / 60.0).to_u64()
+    let s = a - m.to_f64() * 60.0
+    let whole = s.to_u64()
+    let tenth = ((s - whole.to_f64()) * 10.0).to_u64()
+    let ss = if whole < 10 { "0$whole" } else { "$whole" }
+    "$m:$ss.$tenth"
+}
+
+pub fn fmt_num(v: f64) -> str {
+    let whole = v.to_i64()
+    if (v - whole.to_f64()).abs() < 0.001 {
+        return "$whole"
+    }
+    let scaled = (v * 100.0 + 0.5).to_i64()
+    let frac = scaled % 100
+    let fs = if frac < 10 { "0$frac" } else { "$frac" }
+    "${scaled / 100}.$fs"
+}
+
+pub fn clip_from(c: Clip) -> f64 {
+    let v = parse_time(c.from_s)
+    if v < 0.0 { 0.0 } else { v }
+}
+
+pub fn clip_to(c: Clip) -> f64 {
+    let v = parse_time(c.to_s)
+    if v > clip_from(c) {
+        return v
+    }
+    if c.dur > clip_from(c) {
+        return c.dur
+    }
+    clip_from(c) + 10.0
+}
+
+pub fn clip_len(c: Clip) -> f64 {
+    clip_to(c) - clip_from(c)
+}
+
+pub fn total_len(s: State) -> f64 {
+    let total: f64 = 0.0
+    for c in s.clips {
+        total += clip_len(c)
+    }
+    total
+}
+
+pub fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.is_empty() {
+        return path.clone()
+    }
+    parts[parts.len() - 1].clone()
 }
 
 pub fn frame_name(choice: u64) -> str {
@@ -64,17 +208,29 @@ pub fn frame_name(choice: u64) -> str {
     ""
 }
 
-/// Argumen untuk binary bloodcut dari state GUI. Fungsi murni, diuji di bawah.
+pub fn signed_percent(v: f32) -> str {
+    let n = v.to_i64()
+    if n >= 0 {
+        return "+$n%"
+    }
+    "$n%"
+}
+
+/// Argumen engine dari timeline. Fungsi murni, diuji di bawah.
 pub fn build_args(s: State, dry_run: bool) -> Vec<str> {
-    let args: Vec<str> = ["edit", s.input.trim().clone(), "-o", s.output.trim().clone()]
-    if !s.from_s.trim().is_empty() {
-        args.push("--from")
-        args.push(s.from_s.trim().clone())
+    let args: Vec<str> = ["edit"]
+    for c in s.clips {
+        if c.path.trim().is_empty() {
+            continue
+        }
+        if clip_from(c) > 0.0 || parse_time(c.to_s) > 0.0 {
+            args.push("${c.path.trim()}@${fmt_num(clip_from(c))}-${fmt_num(clip_to(c))}")
+        } else {
+            args.push(c.path.trim().clone())
+        }
     }
-    if !s.to_s.trim().is_empty() {
-        args.push("--to")
-        args.push(s.to_s.trim().clone())
-    }
+    args.push("-o")
+    args.push(s.output.trim().clone())
     let frame = frame_name(s.frame)
     if !frame.is_empty() {
         args.push("--frame")
@@ -87,15 +243,23 @@ pub fn build_args(s: State, dry_run: bool) -> Vec<str> {
         args.push("--title")
         args.push(s.title.trim().clone())
     }
-    if !s.captions.trim().is_empty() {
+    for t in s.texts {
+        if !t.text.trim().is_empty() {
+            args.push("--text")
+            args.push("${t.text.trim()}@${fmt_num(parse_time(t.start))}-${fmt_num(parse_time(t.end))}")
+        }
+    }
+    if !s.captions.trim().is_empty() && s.clips.len() == 1 {
         args.push("--captions")
         args.push(s.captions.trim().clone())
     }
     if !s.music.trim().is_empty() {
         args.push("--music")
         args.push(s.music.trim().clone())
+        args.push("--music-volume")
+        args.push(fmt_num(s.music_volume.to_f64()))
     }
-    if s.no_pauses {
+    if s.no_pauses && s.clips.len() == 1 {
         args.push("--no-pauses")
     }
     if s.clean {
@@ -104,9 +268,59 @@ pub fn build_args(s: State, dry_run: bool) -> Vec<str> {
     if s.mute {
         args.push("--mute")
     }
+    if s.gain.abs() > 0.1 && !s.mute {
+        args.push("--gain")
+        args.push(fmt_num(s.gain.to_f64()))
+    }
     if s.lufs && !s.mute {
         args.push("--lufs")
         args.push("-14")
+    }
+    if s.filter == 1 {
+        args.push("--brightness")
+        args.push("+8%")
+        args.push("--contrast")
+        args.push("+5%")
+        args.push("--saturation")
+        args.push("+15%")
+    } else if s.filter == 2 {
+        args.push("--contrast")
+        args.push("+20%")
+        args.push("--saturation")
+        args.push("+10%")
+    } else if s.filter == 3 {
+        args.push("--brightness")
+        args.push("+5%")
+        args.push("--contrast")
+        args.push("-10%")
+        args.push("--saturation")
+        args.push("-15%")
+    } else if s.filter == 4 {
+        args.push("--grayscale")
+    }
+    if s.brightness.abs() > 0.5 {
+        args.push("--brightness")
+        args.push(signed_percent(s.brightness))
+    }
+    if s.contrast.abs() > 0.5 {
+        args.push("--contrast")
+        args.push(signed_percent(s.contrast))
+    }
+    if s.saturation.abs() > 0.5 {
+        args.push("--saturation")
+        args.push(signed_percent(s.saturation))
+    }
+    if (s.speed - 1.0).abs() > 0.01 {
+        args.push("--speed")
+        args.push(fmt_num(s.speed.to_f64()))
+    }
+    if s.fade > 0.05 {
+        args.push("--fade")
+        args.push(fmt_num(s.fade.to_f64()))
+    }
+    if s.crossfade > 0.05 && s.clips.len() > 1 {
+        args.push("--crossfade")
+        args.push(fmt_num(s.crossfade.to_f64()))
     }
     if s.overwrite {
         args.push("--overwrite")
@@ -118,17 +332,28 @@ pub fn build_args(s: State, dry_run: bool) -> Vec<str> {
 }
 
 pub fn validate(s: State) -> str {
-    if s.input.trim().is_empty() {
-        return "File input masih kosong."
+    if s.clips.is_empty() {
+        return "Timeline masih kosong — tambah klip dulu."
+    }
+    for c in s.clips {
+        if c.path.trim().is_empty() {
+            return "Ada klip tanpa file."
+        }
+        if c.path.trim() == s.output.trim() {
+            return "Output sama dengan klip sumber — sumber tidak ditimpa."
+        }
     }
     if s.output.trim().is_empty() {
-        return "File output masih kosong."
+        return "Nama output masih kosong."
     }
-    if s.input.trim() == s.output.trim() {
-        return "Output sama dengan input — sumber tidak ditimpa."
+    if !s.captions.trim().is_empty() && s.clips.len() > 1 {
+        return "Captions .srt baru bisa untuk satu klip; hapus captions atau jadikan satu klip."
+    }
+    if s.no_pauses && s.clips.len() > 1 {
+        return "Buang jeda baru bisa untuk satu klip."
     }
     if s.no_pauses && !s.captions.trim().is_empty() {
-        return "Buang jeda + captions belum bisa digabung di v1."
+        return "Buang jeda + captions belum bisa digabung."
     }
     ""
 }
@@ -149,6 +374,47 @@ pub fn preview(s: State) -> str {
     std.text.join(parts, " ")
 }
 
+/// Belah klip yang memuat playhead jadi dua. Mengembalikan pesan status.
+pub fn split_at_playhead(mut s: State) -> str {
+    let cursor: f64 = 0.0
+    for idx in 0..s.clips.len() {
+        let c = s.clips[idx]
+        let len = clip_len(c)
+        if s.playhead > cursor + 0.1 && s.playhead < cursor + len - 0.1 {
+            let cut = clip_from(c) + (s.playhead - cursor)
+            let left = Clip { path: c.path.clone(), from_s: fmt_num(clip_from(c)), to_s: fmt_num(cut), dur: c.dur }
+            let right = Clip { path: c.path.clone(), from_s: fmt_num(cut), to_s: fmt_num(clip_to(c)), dur: c.dur }
+            let next: Vec<Clip> = []
+            for j in 0..s.clips.len() {
+                if j == idx {
+                    next.push(clone_clip(left))
+                    next.push(clone_clip(right))
+                } else {
+                    next.push(clone_clip(s.clips[j]))
+                }
+            }
+            s.clips = next
+            s.selected = idx + 1
+            return "Klip dibelah di ${fmt_time(s.playhead)}."
+        }
+        cursor += len
+    }
+    "Playhead tidak di dalam klip — geser playhead dulu, lalu Split."
+}
+
+pub fn parse_probe_dur(text: str) -> f64 {
+    let idx = std.text.find(text, " dtk") ?? 0
+    if idx == 0 {
+        return 0.0
+    }
+    let before = text[0..idx].clone()
+    let parts = before.split(", ")
+    if parts.is_empty() {
+        return 0.0
+    }
+    std.num.parse_f64(parts[parts.len() - 1].trim()) ?? 0.0
+}
+
 // ---------- menjalankan engine ----------
 
 pub struct RunResult {
@@ -161,7 +427,7 @@ pub fn resolve_bin() -> str needs { std.sys.Fs, std.sys.Env } {
     if !from_env.is_empty() {
         return from_env.clone()
     }
-    for cand in ["./bloodcut", "../bloodcut"] {
+    for cand in ["/usr/lib/bloodcut/bloodcut", "./bloodcut", "../bloodcut"] {
         let exists = std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false }
         if exists {
             return cand.clone()
@@ -178,17 +444,25 @@ pub fn resolve_bin() -> str needs { std.sys.Fs, std.sys.Env } {
     "bloodcut"
 }
 
-pub fn run_engine(args: Vec<str>) -> RunResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    let bin = resolve_bin()
-    let cmd = std.sys.command(bin)
+pub fn run_program(program: str, args: Vec<str>) -> RunResult needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     for a in args {
         std.sys.arg(mut cmd, a)
     }
     let out = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => return RunResult { ok: false, text: "${output.stdout}${output.stderr}" },
-        std.sys.IoError { .. } => return RunResult { ok: false, text: "tidak bisa menjalankan engine bloodcut ($bin) — build dulu dengan ./build.sh atau set BLOODCUT_BIN" },
+        std.sys.IoError { .. } => return RunResult { ok: false, text: "" },
     }
     RunResult { ok: true, text: "${out.stdout}${out.stderr}" }
+}
+
+pub fn run_engine(args: Vec<str>) -> RunResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let bin = resolve_bin()
+    let r = run_program(bin, args)
+    if !r.ok && r.text.is_empty() {
+        return RunResult { ok: false, text: "tidak bisa menjalankan engine bloodcut ($bin) — pasang paketnya atau set BLOODCUT_BIN" }
+    }
+    r
 }
 
 pub fn tail_lines(text: str, max: u64) -> str {
@@ -205,27 +479,193 @@ pub fn tail_lines(text: str, max: u64) -> str {
 
 pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     match move msg {
-        .SetInput { value } => s.input = value.clone(),
-        .SetOutput { value } => s.output = value.clone(),
-        .SetFrom { value } => s.from_s = value.clone(),
-        .SetTo { value } => s.to_s = value.clone(),
+        .SetTool { item } => s.tool = item,
+        .SetNewClip { value } => s.new_clip = value.clone(),
+        .AddClip => {
+            if s.new_clip.trim().is_empty() {
+                s.status = "Isi path klip atau pakai Pilih file."
+            } else {
+                s.busy = true
+                s.status = "Probe klip…"
+                cmds.after(std.time.millis(50), .RunAddClip)
+            }
+        }
+        .RunAddClip => {
+            let path = s.new_clip.trim().clone()
+            let r = run_engine(["probe", path.clone()])
+            s.busy = false
+            if r.ok {
+                s.clips.push(Clip { path: path.clone(), dur: parse_probe_dur(r.text) })
+                s.selected = s.clips.len() - 1
+                s.new_clip = ""
+                s.status = "Klip ditambah: ${base_name(path)}"
+                s.log = tail_lines(r.text, 4)
+            } else {
+                s.status = "Klip tidak bisa dibaca — cek path-nya."
+                s.log = tail_lines(r.text, 4)
+            }
+        }
+        .PickMedia => { s.picker_target = 0; cmds.after(std.time.millis(50), .RunPick) }
+        .PickMusic => { s.picker_target = 1; cmds.after(std.time.millis(50), .RunPick) }
+        .PickCaptions => { s.picker_target = 2; cmds.after(std.time.millis(50), .RunPick) }
+        .RunPick => {
+            let title = if s.picker_target == 1 { "Pilih musik" } else if s.picker_target == 2 { "Pilih captions .srt" } else { "Pilih klip video" }
+            let r = run_program("zenity", ["--file-selection", "--title=$title"])
+            let picked = if r.ok { r.text.trim().clone() } else { "" }
+            let picked2 = if picked.is_empty() {
+                let r2 = run_program("kdialog", ["--getopenfilename", ".", "*"])
+                if r2.ok { r2.text.trim().clone() } else { "" }
+            } else {
+                picked.clone()
+            }
+            if picked2.is_empty() {
+                s.status = "File picker tidak tersedia/dibatalkan — ketik path-nya saja."
+            } else if s.picker_target == 1 {
+                s.music = picked2.clone()
+                s.status = "Musik: ${base_name(picked2)}"
+            } else if s.picker_target == 2 {
+                s.captions = picked2.clone()
+                s.status = "Captions: ${base_name(picked2)}"
+            } else {
+                s.new_clip = picked2.clone()
+                s.status = "Klip dipilih — tekan Tambah klip."
+            }
+        }
+        .SelectClip { item } => {
+            s.selected = item
+            let cursor: f64 = 0.0
+            for idx in 0..s.clips.len() {
+                if idx == item {
+                    s.playhead = cursor
+                }
+                cursor += clip_len(s.clips[idx])
+            }
+        }
+        .SetClipFrom { value } => {
+            if s.selected < s.clips.len() {
+                s.clips[s.selected].from_s = value.clone()
+            }
+        }
+        .SetClipTo { value } => {
+            if s.selected < s.clips.len() {
+                s.clips[s.selected].to_s = value.clone()
+            }
+        }
+        .DeleteClip => {
+            if s.selected < s.clips.len() {
+                let next: Vec<Clip> = []
+                for idx in 0..s.clips.len() {
+                    if idx != s.selected {
+                        next.push(clone_clip(s.clips[idx]))
+                    }
+                }
+                s.clips = next
+                if s.selected > 0 {
+                    s.selected -= 1
+                }
+                s.status = "Klip dihapus dari timeline."
+            }
+        }
+        .DuplicateClip => {
+            if s.selected < s.clips.len() {
+                let next: Vec<Clip> = []
+                for idx in 0..s.clips.len() {
+                    next.push(clone_clip(s.clips[idx]))
+                    if idx == s.selected {
+                        next.push(clone_clip(s.clips[idx]))
+                    }
+                }
+                s.clips = next
+                s.selected += 1
+                s.status = "Klip diduplikat."
+            }
+        }
+        .MoveClipLeft => {
+            if s.selected > 0 && s.selected < s.clips.len() {
+                let tmp = clone_clip(s.clips[s.selected - 1])
+                s.clips[s.selected - 1] = clone_clip(s.clips[s.selected])
+                s.clips[s.selected] = tmp
+                s.selected -= 1
+            }
+        }
+        .MoveClipRight => {
+            if s.selected + 1 < s.clips.len() {
+                let tmp = clone_clip(s.clips[s.selected + 1])
+                s.clips[s.selected + 1] = clone_clip(s.clips[s.selected])
+                s.clips[s.selected] = tmp
+                s.selected += 1
+            }
+        }
+        .SplitClip => s.status = split_at_playhead(mut s),
+        .SetNewText { value } => s.new_text = value.clone(),
+        .SetNewTextStart { value } => s.new_text_start = value.clone(),
+        .SetNewTextEnd { value } => s.new_text_end = value.clone(),
+        .AddText => {
+            if s.new_text.trim().is_empty() {
+                s.status = "Teks overlay masih kosong."
+            } else {
+                s.texts.push(TextItem { text: s.new_text.trim().clone(), start: s.new_text_start.clone(), end: s.new_text_end.clone() })
+                s.new_text = ""
+                s.status = "Teks overlay ditambah."
+            }
+        }
+        .DeleteText { item } => {
+            let next: Vec<TextItem> = []
+            for idx in 0..s.texts.len() {
+                if idx != item {
+                    next.push(clone_text(s.texts[idx]))
+                }
+            }
+            s.texts = next
+        }
         .SetTitle { value } => s.title = value.clone(),
         .SetCaptions { value } => s.captions = value.clone(),
         .SetMusic { value } => s.music = value.clone(),
-        .SetFrame { item } => s.frame = item,
+        .SetMusicVolume { value } => s.music_volume = value,
+        .SetGain { value } => s.gain = value,
         .FlipBars => s.bars = !s.bars,
         .FlipNoPauses => s.no_pauses = !s.no_pauses,
         .FlipClean => s.clean = !s.clean,
         .FlipMute => s.mute = !s.mute,
         .FlipLufs => s.lufs = !s.lufs,
         .FlipOverwrite => s.overwrite = !s.overwrite,
+        .SetFilter { item } => s.filter = item,
+        .SetBrightness { value } => s.brightness = value,
+        .SetContrast { value } => s.contrast = value,
+        .SetSaturation { value } => s.saturation = value,
+        .SetSpeed { value } => s.speed = value,
+        .SetFade { value } => s.fade = value,
+        .SetCrossfade { value } => s.crossfade = value,
+        .SetFrame { item } => s.frame = item,
+        .SetOutput { value } => s.output = value.clone(),
+        .PlayPause => {
+            s.playing = !s.playing
+            if s.playing {
+                if s.playhead >= total_len(s) {
+                    s.playhead = 0.0
+                }
+                cmds.after(std.time.millis(100), .Tick)
+            }
+        }
+        .Tick => {
+            if s.playing {
+                s.playhead += 0.1 * s.speed.to_f64()
+                if s.playhead >= total_len(s) {
+                    s.playhead = total_len(s)
+                    s.playing = false
+                } else {
+                    cmds.after(std.time.millis(100), .Tick)
+                }
+            }
+        }
+        .Seek { value } => s.playhead = value.to_f64(),
         .Probe => {
-            if s.input.trim().is_empty() {
-                s.status = "File input masih kosong."
-            } else {
+            if s.selected < s.clips.len() {
                 s.busy = true
-                s.status = "Probe ${s.input.trim()}…"
+                s.status = "Probe klip terpilih…"
                 cmds.after(std.time.millis(50), .RunProbe)
+            } else {
+                s.status = "Belum ada klip."
             }
         }
         .Edit => {
@@ -234,7 +674,8 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 s.status = err.clone()
             } else {
                 s.busy = true
-                s.status = "Mengedit… jendela bisa membeku selama encode."
+                s.playing = false
+                s.status = "Mengekspor… jendela bisa membeku selama encode."
                 cmds.after(std.time.millis(50), .RunEdit)
             }
         }
@@ -244,68 +685,255 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 s.status = err.clone()
             } else {
                 s.busy = true
-                s.status = "Menyusun perintah…"
                 cmds.after(std.time.millis(50), .RunDryRun)
             }
         }
         .RunProbe => {
-            let r = run_engine(["probe", s.input.trim().clone()])
+            let r = run_engine(["probe", s.clips[s.selected].path.clone()])
             s.busy = false
             s.status = if r.ok { "Probe selesai." } else { "Probe gagal." }
-            s.log = tail_lines(r.text, 8)
+            s.log = tail_lines(r.text, 6)
         }
         .RunEdit => {
             let r = run_engine(build_args(s, false))
             s.busy = false
-            s.status = if r.ok { "Selesai — hasil terverifikasi di log." } else { "Edit gagal — lihat log." }
-            s.log = tail_lines(r.text, 10)
+            s.status = if r.ok { "Ekspor selesai — hasil terverifikasi di log." } else { "Ekspor gagal — lihat log." }
+            s.log = tail_lines(r.text, 8)
         }
         .RunDryRun => {
             let r = run_engine(build_args(s, true))
             s.busy = false
             s.status = if r.ok { "Perintah ffmpeg (dry-run):" } else { "Dry-run gagal — lihat log." }
-            s.log = tail_lines(r.text, 10)
+            s.log = tail_lines(r.text, 8)
         }
     }
 }
 
 // ---------- tampilan ----------
 
+pub fn tool_button(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
+    let kind = if s.tool == idx { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: kind, fill: true }, .Dark, .SetTool { item: idx })
+}
+
+pub fn panel_media(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Media", ui.StyleId.none())
+    v.field("newclip", "path/ke/video.mp4", s.new_clip, ui.FieldSpec {}, |move val| .SetNewClip { value: move val })
+    v.row("addrow", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "pick", "Pilih file…", ui.kit.ButtonStyle {}, .Dark, .PickMedia)
+        ui.kit.button(mut v, "add", "Tambah klip", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .AddClip)
+    }
+    if s.selected < s.clips.len() {
+        let c = s.clips[s.selected]
+        v.text("sel", "Klip terpilih: ${base_name(c.path)} (${fmt_time(clip_len(c))})", ui.StyleId.none())
+        v.row("trim", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("from", "Trim dari (0:05)", c.from_s, ui.FieldSpec {}, |move val| .SetClipFrom { value: move val })
+            v.field("to", "Trim sampai (0:12)", c.to_s, ui.FieldSpec {}, |move val| .SetClipTo { value: move val })
+        }
+        v.row("ops1", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "split", "Split di playhead", ui.kit.ButtonStyle {}, .Dark, .SplitClip)
+            ui.kit.button(mut v, "dup", "Duplikat", ui.kit.ButtonStyle {}, .Dark, .DuplicateClip)
+        }
+        v.row("ops2", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "left", "← Geser", ui.kit.ButtonStyle {}, .Dark, .MoveClipLeft)
+            ui.kit.button(mut v, "right", "Geser →", ui.kit.ButtonStyle {}, .Dark, .MoveClipRight)
+            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Danger }, .Dark, .DeleteClip)
+        }
+        ui.kit.button(mut v, "probe", "Probe klip ini", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Probe)
+    } else {
+        v.text("empty", "Belum ada klip. Tambah video pertama kamu.", ui.StyleId.none())
+    }
+}
+
+pub fn panel_text(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Teks", ui.StyleId.none())
+    v.field("title", "Judul pembuka (3 dtk pertama)", s.title, ui.FieldSpec {}, |move val| .SetTitle { value: move val })
+    v.field("newtext", "Teks overlay", s.new_text, ui.FieldSpec {}, |move val| .SetNewText { value: move val })
+    v.row("texttime", ui.Box { gap: 8.0 }) { mut v =>
+        v.field("tstart", "Mulai (dtk)", s.new_text_start, ui.FieldSpec {}, |move val| .SetNewTextStart { value: move val })
+        v.field("tend", "Selesai (dtk)", s.new_text_end, ui.FieldSpec {}, |move val| .SetNewTextEnd { value: move val })
+    }
+    ui.kit.button(mut v, "addtext", "Tambah teks ke timeline", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .AddText)
+    for idx in 0..s.texts.len() {
+        let t = s.texts[idx]
+        v.row_ix(idx, ui.Box { gap: 8.0 }) { mut v =>
+            v.text("t", "${t.text}  (${t.start}–${t.end} dtk)", ui.StyleId.none())
+            ui.kit.button(mut v, "del", "Hapus", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DeleteText { item: idx })
+        }
+    }
+    v.field("captions", "Captions .srt (satu klip)", s.captions, ui.FieldSpec {}, |move val| .SetCaptions { value: move val })
+    ui.kit.button(mut v, "pickcap", "Pilih captions…", ui.kit.ButtonStyle {}, .Dark, .PickCaptions)
+}
+
+pub fn panel_audio(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Audio", ui.StyleId.none())
+    v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec {}, |move val| .SetMusic { value: move val })
+    ui.kit.button(mut v, "pickmusic", "Pilih musik…", ui.kit.ButtonStyle {}, .Dark, .PickMusic)
+    ui.kit.slider(mut v, "mvol", "Volume musik", s.music_volume, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.05, width: 260.0 }, .Dark, |val| .SetMusicVolume { value: val })
+    ui.kit.slider(mut v, "gain", "Gain suara (dB)", s.gain, ui.kit.SliderSpec { min: -12.0, max: 12.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetGain { value: val })
+    ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Dark)
+    ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Dark)
+    ui.kit.switch(mut v, "nopauses", "Buang jeda senyap (satu klip)", s.no_pauses, .FlipNoPauses, .Dark)
+    ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Dark)
+}
+
+pub fn panel_filter(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Filter & gerak", ui.StyleId.none())
+    ui.kit.segments(mut v, "filter", ["Normal", "Cerah", "Kontras", "Lembut", "B/W"], s.filter, 300.0, .Dark, |i| .SetFilter { item: i })
+    ui.kit.slider(mut v, "bright", "Kecerahan %", s.brightness, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetBrightness { value: val })
+    ui.kit.slider(mut v, "contrast", "Kontras %", s.contrast, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetContrast { value: val })
+    ui.kit.slider(mut v, "sat", "Saturasi %", s.saturation, ui.kit.SliderSpec { min: -50.0, max: 50.0, step: 1.0, width: 260.0 }, .Dark, |val| .SetSaturation { value: val })
+    ui.kit.slider(mut v, "speed", "Kecepatan ×", s.speed, ui.kit.SliderSpec { min: 0.5, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetSpeed { value: val })
+    ui.kit.slider(mut v, "fade", "Fade in/out (dtk)", s.fade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetFade { value: val })
+    ui.kit.slider(mut v, "xfade", "Crossfade antar klip (dtk)", s.crossfade, ui.kit.SliderSpec { min: 0.0, max: 2.0, step: 0.25, width: 260.0 }, .Dark, |val| .SetCrossfade { value: val })
+}
+
+pub fn panel_ratio(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Rasio kanvas", ui.StyleId.none())
+    ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 300.0, .Dark, |i| .SetFrame { item: i })
+    ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Dark)
+    v.text("hint", "9:16 untuk TikTok/Shorts/Reels, 16:9 untuk YouTube.", ui.StyleId.none())
+}
+
+pub fn panel_export(s: State, mut v: ui.View<Msg>) {
+    v.text("h", "Ekspor", ui.StyleId.none())
+    v.field("output", "hasil.mp4", s.output, ui.FieldSpec {}, |move val| .SetOutput { value: move val })
+    ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Dark)
+    ui.kit.button(mut v, "export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Dark, .Edit)
+    ui.kit.button(mut v, "dry", "Dry-run (lihat perintah ffmpeg)", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
+    v.text("dur", "Durasi timeline: ${fmt_time(total_len(s))} • ${s.clips.len()} klip • ${s.texts.len()} teks", ui.StyleId.none())
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
-    v.scroll("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("form", ui.Box { gap: 6.0 }) { mut v =>
-            v.text("judul", "BloodCut", ui.StyleId.none())
-            v.text("sub", "Editor video Blood + FFmpeg — probe, edit, verifikasi.", ui.StyleId.none())
-            v.text("input-label", "File input (video)", ui.StyleId.none())
-            v.field("input", "path/ke/video.mp4", s.input, ui.FieldSpec {}, |move val| .SetInput { value: move val })
-            v.text("output-label", "File output", ui.StyleId.none())
-            v.field("output", "hasil.mp4", s.output, ui.FieldSpec {}, |move val| .SetOutput { value: move val })
-            v.row("potong", ui.Box { gap: 6.0 }) { mut v =>
-                v.field("from", "Dari (0:10)", s.from_s, ui.FieldSpec {}, |move val| .SetFrom { value: move val })
-                v.field("to", "Sampai (0:40)", s.to_s, ui.FieldSpec {}, |move val| .SetTo { value: move val })
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(14.0) })
+    let panel = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 10.0 })
+    let preview_bg = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0), radius: 12.0 })
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        v.row("topbar", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text("logo", "BloodCut", ui.StyleId.none())
+            v.text("tag", "editor video Blood + FFmpeg", ui.StyleId.none())
+            v.field("output-top", "hasil.mp4", s.output, ui.FieldSpec { w: .Fixed(220.0) }, |move val| .SetOutput { value: move val })
+            ui.kit.button(mut v, "dry-top", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
+            ui.kit.button(mut v, "export-top", "Ekspor", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Edit)
+        }
+        v.row("main", ui.Box { gap: 10.0, h: .Fill }) { mut v =>
+            v.col("toolbar", ui.Box { w: .Fixed(96.0), gap: 6.0, style: panel }) { mut v =>
+                tool_button(mut v, "t-media", "Media", 0, s)
+                tool_button(mut v, "t-text", "Teks", 1, s)
+                tool_button(mut v, "t-audio", "Audio", 2, s)
+                tool_button(mut v, "t-filter", "Filter", 3, s)
+                tool_button(mut v, "t-ratio", "Rasio", 4, s)
+                tool_button(mut v, "t-export", "Ekspor", 5, s)
             }
-            v.text("frame-label", "Bentuk frame", ui.StyleId.none())
-            ui.kit.segments(mut v, "frame", ["Asli", "9:16", "1:1", "4:5", "16:9"], s.frame, 420.0, .Dark, |i| .SetFrame { item: i })
-            v.field("title", "Judul di video (3 dtk pertama, opsional)", s.title, ui.FieldSpec {}, |move val| .SetTitle { value: move val })
-            v.field("captions", "Captions .srt (opsional)", s.captions, ui.FieldSpec {}, |move val| .SetCaptions { value: move val })
-            v.field("music", "Musik latar (opsional)", s.music, ui.FieldSpec {}, |move val| .SetMusic { value: move val })
-            ui.kit.switch(mut v, "bars", "Bars (pad, bukan crop)", s.bars, .FlipBars, .Dark)
-            ui.kit.switch(mut v, "nopauses", "Buang jeda senyap", s.no_pauses, .FlipNoPauses, .Dark)
-            ui.kit.switch(mut v, "clean", "Bersihkan suara (hum/noise)", s.clean, .FlipClean, .Dark)
-            ui.kit.switch(mut v, "lufs", "Loudness -14 LUFS", s.lufs, .FlipLufs, .Dark)
-            ui.kit.switch(mut v, "mute", "Tanpa suara", s.mute, .FlipMute, .Dark)
-            ui.kit.switch(mut v, "overwrite", "Timpa output bila sudah ada", s.overwrite, .FlipOverwrite, .Dark)
-            v.row("aksi", ui.Box { gap: 6.0 }) { mut v =>
-                ui.kit.button(mut v, "probe", "Probe", ui.kit.ButtonStyle {}, .Dark, .Probe)
-                ui.kit.button(mut v, "edit", "Edit sekarang", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Edit)
-                ui.kit.button(mut v, "dry", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .DryRun)
+            v.scroll("panel", ui.Box { w: .Fixed(330.0), h: .Fill, style: panel }) { mut v =>
+                v.col("panel-inner", ui.Box { gap: 10.0 }) { mut v =>
+                    if s.tool == 0 {
+                        panel_media(s, mut v)
+                    } else if s.tool == 1 {
+                        panel_text(s, mut v)
+                    } else if s.tool == 2 {
+                        panel_audio(s, mut v)
+                    } else if s.tool == 3 {
+                        panel_filter(s, mut v)
+                    } else if s.tool == 4 {
+                        panel_ratio(s, mut v)
+                    } else {
+                        panel_export(s, mut v)
+                    }
+                }
             }
-            v.text("status", s.status, ui.StyleId.none())
-            v.text("preview", preview(s), ui.StyleId.none())
-            if !s.log.is_empty() {
-                v.text("log", s.log, ui.StyleId.none())
+            v.col("stage", ui.Box { gap: 8.0 }) { mut v =>
+                v.col("preview", ui.Box { h: .Fixed(400.0), gap: 10.0, align: .Center, justify: .Center, style: preview_bg }) { mut v =>
+                    v.canvas("stage-canvas", ui.Size { w: 300.0, h: 190.0 }, |mut c, _t| {
+                        let teal = ui.Color.srgb(0, 77, 84, 1.0)
+                        let coral = ui.Color.srgb(224, 122, 95, 1.0)
+                        let cream = ui.Color.srgb(244, 241, 222, 1.0)
+                        c.tri(ui.canvas.Pt.new(0.0, 190.0), ui.canvas.Pt.new(300.0, 190.0), ui.canvas.Pt.new(300.0, 0.0), teal, coral, teal, 0)
+                        c.tri(ui.canvas.Pt.new(0.0, 190.0), ui.canvas.Pt.new(300.0, 0.0), ui.canvas.Pt.new(0.0, 0.0), teal, teal, coral, 0)
+                        c.tri_solid(ui.canvas.Pt.new(132.0, 62.0), ui.canvas.Pt.new(132.0, 128.0), ui.canvas.Pt.new(188.0, 95.0), cream, 0)
+                    })
+                    if s.clips.is_empty() {
+                        v.text("p-empty", "Preview", ui.StyleId.none())
+                        v.text("p-hint", "Tambah klip untuk mulai mengedit.", ui.StyleId.none())
+                    } else {
+                        let cursor: f64 = 0.0
+                        let current_name = base_name(s.clips[0].path)
+                        for idx in 0..s.clips.len() {
+                            let c = s.clips[idx]
+                            if s.playhead >= cursor && s.playhead < cursor + clip_len(c) {
+                                current_name = base_name(c.path)
+                            }
+                            cursor += clip_len(c)
+                        }
+                        v.text("p-clip", current_name, ui.StyleId.none())
+                        v.text("p-ratio", "Kanvas ${frame_name(s.frame)} • ${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ui.StyleId.none())
+                        if !s.title.trim().is_empty() && s.playhead < 3.0 {
+                            v.text("p-title", s.title, ui.StyleId.none())
+                        }
+                        for idx in 0..s.texts.len() {
+                            let item = s.texts[idx]
+                            if s.playhead >= parse_time(item.start) && s.playhead <= parse_time(item.end) {
+                                v.text("p-text-$idx", item.text, ui.StyleId.none())
+                            }
+                        }
+                    }
+                }
+                v.row("transport", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "play", if s.playing { "⏸ Jeda" } else { "▶ Putar" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .PlayPause)
+                    ui.kit.slider(mut v, "seek", "Playhead", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 360.0 }, .Dark, |val| .Seek { value: val })
+                    v.text("time", "${fmt_time(s.playhead)} / ${fmt_time(total_len(s))}", ui.StyleId.none())
+                }
+                v.text("status", s.status, ui.StyleId.none())
+                v.text("preview-cmd", preview(s), ui.StyleId.none())
+                if !s.log.is_empty() {
+                    v.text("log", s.log, ui.StyleId.none())
+                }
+            }
+        }
+        v.col("timeline", ui.Box { gap: 6.0, style: panel }) { mut v =>
+            v.row("ruler", ui.Box { gap: 10.0 }) { mut v =>
+                v.text("ruler-label", "Timeline", ui.StyleId.none())
+                v.text("ruler-time", "playhead ${fmt_time(s.playhead)} • total ${fmt_time(total_len(s))}", ui.StyleId.none())
+                ui.kit.button(mut v, "split-tl", "Split", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .SplitClip)
+            }
+            v.row("video-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("vt-label", "Video", ui.StyleId.none())
+                if s.clips.is_empty() {
+                    v.text("vt-empty", "— kosong —", ui.StyleId.none())
+                }
+                for idx in 0..s.clips.len() {
+                    let c = s.clips[idx]
+                    let w = clip_len(c).to_f32() * 26.0
+                    let width = if w < 84.0 { 84.0 } else if w > 280.0 { 280.0 } else { w }
+                    let kind = if idx == s.selected { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
+                    v.col_ix(idx, ui.Box { w: .Fixed(width) }) { mut v =>
+                        ui.kit.button(mut v, "clip", "${base_name(c.path)} ${fmt_time(clip_len(c))}", ui.kit.ButtonStyle { kind: kind, fill: true }, .Dark, .SelectClip { item: idx })
+                    }
+                }
+            }
+            v.row("text-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("tt-label", "Teks", ui.StyleId.none())
+                if s.texts.is_empty() && s.title.trim().is_empty() {
+                    v.text("tt-empty", "—", ui.StyleId.none())
+                }
+                if !s.title.trim().is_empty() {
+                    v.text("tt-title", "[Judul] ${s.title}", ui.StyleId.none())
+                }
+                for idx in 0..s.texts.len() {
+                    let item = s.texts[idx]
+                    v.text("tt-$idx", "[${item.start}–${item.end}] ${item.text}", ui.StyleId.none())
+                }
+            }
+            v.row("audio-track", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("at-label", "Audio", ui.StyleId.none())
+                if s.mute {
+                    v.text("at-mute", "tanpa suara", ui.StyleId.none())
+                } else if !s.music.trim().is_empty() {
+                    v.text("at-music", "♪ ${base_name(s.music)}", ui.StyleId.none())
+                } else {
+                    v.text("at-orig", "suara asli klip", ui.StyleId.none())
+                }
             }
         }
     }
@@ -320,7 +948,7 @@ pub fn initial_state(args: Vec<str>) -> State {
         }
     }
     if positional.len() > 0 {
-        s.input = positional[0].clone()
+        s.clips.push(Clip { path: positional[0].clone() })
     }
     if positional.len() > 1 {
         s.output = positional[1].clone()
@@ -332,20 +960,31 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
     let args = std.os.args()
     for a in args {
         if a == "--selftest" {
-            let s = State { input: "talk.mp4", output: "short.mp4", from_s: "0:10", title: "Halo Dunia", no_pauses: true }
+            let s = State {
+                clips: [Clip { path: "a.mp4", from_s: "2", to_s: "8", dur: 13.0 }, Clip { path: "b.mp4", dur: 6.0 }],
+                texts: [TextItem { text: "Halo", start: "0", end: "3" }],
+                title: "Pembuka",
+                crossfade: 1.0,
+            }
             let _ = std.sys.Stdio.write_out("${preview(s)}\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
             let r = run_engine(["doctor"])
             let _ = std.sys.Stdio.write_out(r.text) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
             return if r.ok { 0 } else { 1 }
         }
         if a == "--help" || a == "-h" {
-            let _ = std.sys.Stdio.write_out("BloodCut GUI\npakai: bloodcut-gui [input] [output]\n       bloodcut-gui --selftest   (tanpa jendela: cetak perintah contoh + doctor engine)\nEngine dicari dari BLOODCUT_BIN, ./bloodcut, ../bloodcut, ~/.local/bin/bloodcut, lalu PATH.\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
+            let _ = std.sys.Stdio.write_out("BloodCut GUI — editor video manual ala CapCut\npakai: bloodcut-gui [klip] [output]\n       bloodcut-gui --selftest\nEngine dicari dari BLOODCUT_BIN, /usr/lib/bloodcut/bloodcut, ./bloodcut, ~/.local/bin/bloodcut, lalu PATH.\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("! gagal menulis stdout") }
             return 0
         }
     }
     let state = initial_state(args)
+    if state.clips.len() > 0 {
+        let r = run_engine(["probe", state.clips[0].path.clone()])
+        if r.ok {
+            state.clips[0].dur = parse_probe_dur(r.text)
+        }
+    }
     let code = provide { ui.WindowHost, std.sys.Host } {
-        ui.app.run("BloodCut", 600.0, 940.0, state, draw, |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
+        ui.app.run("BloodCut", 1280.0, 820.0, state, draw, |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
     }
     if code == 2 {
         std.sys.Stdio.eprintln("jendela tidak bisa dibuka (butuh display + renderer Vulkan/wgpu di Linux). Coba: bloodcut-gui --selftest")
@@ -355,48 +994,58 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
 
 // ---------- tes ----------
 
-test "argumen dari state" {
-    let s = State { input: "talk.mp4", output: "short.mp4", from_s: "0:10", to_s: "0:40", title: "Halo", no_pauses: true }
+test "argumen timeline multi klip" {
+    let s = State {
+        clips: [Clip { path: "a.mp4", from_s: "2", to_s: "8", dur: 13.0 }, Clip { path: "b.mp4", dur: 6.0 }],
+        texts: [TextItem { text: "Halo", start: "0", end: "3" }, TextItem { text: "Dunia", start: "3", end: "6" }],
+        crossfade: 1.0,
+        output: "out.mp4",
+    }
     let joined = std.text.join(build_args(s, false), " ")
-    assert joined.contains("edit talk.mp4 -o short.mp4")
-    assert joined.contains("--from 0:10")
+    assert joined.contains("edit a.mp4@2-8 b.mp4 -o out.mp4")
     assert joined.contains("--frame 9:16")
-    assert joined.contains("--title Halo")
-    assert joined.contains("--no-pauses")
-    assert joined.contains("--lufs -14")
+    assert joined.contains("--text Halo@0-3")
+    assert joined.contains("--text Dunia@3-6")
+    assert joined.contains("--crossfade 1")
+    assert total_len(s) == 12.0
 }
 
-test "mute mematikan lufs dan frame asli kosong" {
-    let s = State { input: "a.mp4", output: "b.mp4", frame: 0, mute: true }
-    let joined = std.text.join(build_args(s, false), " ")
-    assert joined.contains("--mute")
-    assert !joined.contains("--lufs")
-    assert !joined.contains("--frame")
+test "split di playhead" {
+    let s = State { clips: [Clip { path: "a.mp4", dur: 10.0 }], playhead: 4.0 }
+    let msg = split_at_playhead(mut s)
+    assert s.clips.len() == 2
+    assert clip_len(s.clips[0]) == 4.0
+    assert clip_len(s.clips[1]) == 6.0
+    assert msg.contains("dibelah")
 }
 
-test "validasi" {
+test "validasi timeline" {
     assert !validate(State {}).is_empty()
-    assert validate(State { input: "a.mp4", output: "b.mp4" }).is_empty()
-    assert !validate(State { input: "a.mp4", output: "a.mp4" }).is_empty()
+    assert validate(State { clips: [Clip { path: "a.mp4" }], output: "b.mp4" }).is_empty()
+    assert !validate(State { clips: [Clip { path: "a.mp4" }, Clip { path: "b.mp4" }], captions: "s.srt" }).is_empty()
 }
 
-test "preview mengutip spasi" {
-    let s = State { input: "my talk.mp4", output: "out.mp4" }
-    assert preview(s).contains("'my talk.mp4'")
+test "parse durasi probe dan waktu" {
+    assert parse_probe_dur("a.mp4\n1280x720, 13.0 dtk, 5.0 MB") == 13.0
+    assert parse_time("1:30") == 90.0
+    assert fmt_time(65.5) == "1:05.5"
 }
 
-test "form tergambar headless dan switch bekerja" {
-    let w = ui.Scene.open<Msg>(64, 560.0, 820.0)
+test "editor tergambar headless dan alat bekerja" {
+    let w = ui.Scene.open<Msg>(64, 1280.0, 820.0)
     let sh = ui.Window.headless(.Dark)
-    let app = State { input: "talk.mp4" }
+    let app = State { clips: [Clip { path: "a.mp4", dur: 10.0 }, Clip { path: "b.mp4", dur: 6.0 }] }
     let text = ui.OutlineText {}
     let _ = w.step_with(app, mut sh, text, draw)
     let _ = w.step_with(app, mut sh, text, draw)
     provide { std.sys.Host } {
         let cmds = ui.Cmds.new()
-        handle(mut app, .FlipNoPauses, mut cmds)
-        assert app.no_pauses
-        handle(mut app, .SetFrame { item: 4 }, mut cmds)
-        assert app.frame == 4
+        handle(mut app, .SetTool { item: 3 }, mut cmds)
+        assert app.tool == 3
+        handle(mut app, .SelectClip { item: 1 }, mut cmds)
+        assert app.playhead == 10.0
+        handle(mut app, .DuplicateClip, mut cmds)
+        assert app.clips.len() == 3
     }
+    let _ = w.step_with(app, mut sh, text, draw)
 }

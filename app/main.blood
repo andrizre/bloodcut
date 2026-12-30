@@ -59,7 +59,7 @@ pub struct EditOptions {
     clean: bool = false,
     no_pauses: bool = false,
     title: str = "",
-    text: str = "",
+    texts: Vec<str> = [],
     captions: str = "",
     logo: str = "",
     logo_at: str = "bottom-right",
@@ -532,7 +532,7 @@ pub fn parse_edit_args(args: Vec<str>, start: u64) -> ParseResult {
             } else if a == "--title" {
                 o.title = v.clone()
             } else if a == "--text" {
-                o.text = v.clone()
+                o.texts.push(v.clone())
             } else if a == "--captions" {
                 o.captions = v.clone()
             } else if a == "--logo" {
@@ -814,12 +814,12 @@ pub fn video_wishes(o: EditOptions, out_dur: f64, include_frame: bool, captions_
     if !o.title.is_empty() {
         f.push(drawtext_filter(o.title, "h*0.14", "between(t,0,3)"))
     }
-    if !o.text.is_empty() {
-        let spec = split_input_spec(o.text)
+    for text_spec in o.texts {
+        let spec = split_input_spec(text_spec)
         if spec.from_s >= 0.0 {
             f.push(drawtext_filter(spec.path, "h*0.85", "between(t,${fmt_num(spec.from_s, 2)},${fmt_num(spec.to_s, 2)})"))
         } else {
-            f.push(drawtext_filter(o.text, "h*0.85", ""))
+            f.push(drawtext_filter(text_spec, "h*0.85", ""))
         }
     }
     let fin = if o.fade_in > 0.0 { o.fade_in } else { o.fade }
@@ -1852,4 +1852,10 @@ test "segmen jeda dipertahankan" {
     assert keep[0].1 == 2.0
     assert keep[1].0 == 4.0
     assert keep[1].1 == 6.0
+}
+
+test "teks berulang jadi banyak drawtext" {
+    let r = parse_edit_args(["edit", "a.mp4", "-o", "b.mp4", "--text", "Satu@0-2", "--text", "Dua@2-4"], 1)
+    assert r.error.is_empty()
+    assert r.opts.texts.len() == 2
 }
