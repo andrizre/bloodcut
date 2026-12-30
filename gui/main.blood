@@ -51,6 +51,7 @@ pub enum Msg {
     SetFrame { item: u64 },
     SetOutput { value: str },
     PlayPause,
+    RefreshPreview,
     Tick,
     Seek { value: f32 },
     Probe,
@@ -115,6 +116,10 @@ pub struct State {
     playhead: f64 = 0.0,
     playing: bool = false,
     picker_target: u64 = 0,
+    preview: Vec<u64> = [],
+    preview_w: u64 = 64,
+    preview_h: u64 = 36,
+    preview_at: f64 = -10.0,
     busy: bool = false,
     status: str = "Tambah klip dari panel Media, susun di timeline, lalu Ekspor.",
     log: str = "",
@@ -480,6 +485,63 @@ pub fn tail_lines(text: str, max: u64) -> str {
     std.text.join(kept, "\n")
 }
 
+pub fn preview_dims(frame: u64) -> (u64, u64) {
+    if frame == 1 {
+        return (54, 96)
+    }
+    if frame == 2 {
+        return (60, 60)
+    }
+    if frame == 3 {
+        return (52, 65)
+    }
+    (60, 34)
+}
+
+/// Ambil frame asli di playhead lewat FFmpeg (rgb24 kecil), simpan pikselnya
+/// untuk digambar di kanvas Pemutar.
+pub fn extract_preview(mut s: State) needs { std.sys.Process, std.sys.Fs } {
+    if s.clips.is_empty() {
+        s.preview = []
+        return
+    }
+    let cursor: f64 = 0.0
+    let target = clone_clip(s.clips[0])
+    let local: f64 = 0.0
+    for idx in 0..s.clips.len() {
+        let c = s.clips[idx]
+        if s.playhead >= cursor && s.playhead < cursor + clip_len(c) {
+            target = clone_clip(c)
+            local = s.playhead - cursor
+        }
+        cursor += clip_len(c)
+    }
+    let (w, h) = preview_dims(s.frame)
+    let at = clip_from(target) + local
+    let vf = "scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h"
+    let tmp = "/tmp/bloodcut-preview.raw"
+    let r = run_program("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", fmt_num(at), "-i", target.path.clone(), "-frames:v", "1", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", tmp.clone()])
+    if !r.ok {
+        return
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(tmp, 1048576) catch { std.sys.IoError { .. } => return }
+    let view = bytes.view_of()
+    if view.len() < w * h * 3 {
+        return
+    }
+    let pixels: Vec<u64> = []
+    for i in 0..(w * h) {
+        let r8 = view[i * 3].to_u64()
+        let g8 = view[i * 3 + 1].to_u64()
+        let b8 = view[i * 3 + 2].to_u64()
+        pixels.push(r8 * 65536 + g8 * 256 + b8)
+    }
+    s.preview = pixels
+    s.preview_w = w
+    s.preview_h = h
+    s.preview_at = s.playhead
+}
+
 pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     match move msg {
         .NewProject => s.screen = 1,
@@ -505,6 +567,7 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 s.new_clip = ""
                 s.status = "Klip ditambah: ${base_name(path)}"
                 s.log = tail_lines(r.text, 4)
+                extract_preview(mut s)
             } else {
                 s.status = "Klip tidak bisa dibaca — cek path-nya."
                 s.log = tail_lines(r.text, 4)
@@ -545,6 +608,7 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 }
                 cursor += clip_len(s.clips[idx])
             }
+            extract_preview(mut s)
         }
         .SetClipFrom { value } => {
             if s.selected < s.clips.len() {
@@ -641,7 +705,7 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .SetSpeed { value } => s.speed = value,
         .SetFade { value } => s.fade = value,
         .SetCrossfade { value } => s.crossfade = value,
-        .SetFrame { item } => s.frame = item,
+        .SetFrame { item } => { s.frame = item; extract_preview(mut s) }
         .SetOutput { value } => s.output = value.clone(),
         .PlayPause => {
             s.playing = !s.playing
@@ -655,6 +719,9 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .Tick => {
             if s.playing {
                 s.playhead += 0.1 * s.speed.to_f64()
+                if (s.playhead - s.preview_at).abs() > 0.5 {
+                    extract_preview(mut s)
+                }
                 if s.playhead >= total_len(s) {
                     s.playhead = total_len(s)
                     s.playing = false
@@ -663,7 +730,13 @@ pub fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 }
             }
         }
-        .Seek { value } => s.playhead = value.to_f64(),
+        .Seek { value } => {
+            s.playhead = value.to_f64()
+            if (s.playhead - s.preview_at).abs() > 0.4 {
+                extract_preview(mut s)
+            }
+        }
+        .RefreshPreview => extract_preview(mut s),
         .Probe => {
             if s.selected < s.clips.len() {
                 s.busy = true
@@ -850,6 +923,7 @@ pub fn panel_export(s: State, mut v: ui.View<Msg>) {
     ui.kit.button(mut v, "export", "Ekspor sekarang", ui.kit.ButtonStyle { kind: .Primary, fill: true }, .Light, .Edit)
     ui.kit.button(mut v, "dry", "Dry-run (lihat perintah ffmpeg)", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
     v.text("dur", "Durasi timeline: ${fmt_time(total_len(s))} • ${s.clips.len()} klip • ${s.texts.len()} teks", ink)
+    v.text("cmd", preview(s), ink)
 }
 
 pub fn tool_tab(mut v: ui.View<Msg>, key: str, label: str, idx: u64, s: State) {
@@ -936,7 +1010,24 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(226, 236, 238, 1.0)), pad: ui.Insets.all(10.0) })
     let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
     let stage_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(243, 247, 248, 1.0)), pad: ui.Insets.all(12.0), radius: 10.0 })
-    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+    v.row("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(168.0), gap: 10.0 }) { mut v =>
+            v.text("logo", "✂ BloodCut", ink)
+            v.col("account", ui.Box { gap: 6.0, style: panel }) { mut v =>
+                v.text("acc", "Proyek lokal", ink)
+                v.text("acc-sub", "Tanpa akun, tanpa watermark", ink)
+            }
+            ui.kit.button(mut v, "nav-home", "⌂ Beranda", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, .Light, .GoHome)
+            v.text("nav-h", "Alat edit", ink)
+            tool_tab(mut v, "nav-media", "▣ Media", 0, s)
+            tool_tab(mut v, "nav-text", "T Teks", 1, s)
+            tool_tab(mut v, "nav-audio", "♪ Audio", 2, s)
+            tool_tab(mut v, "nav-filter", "✦ Filter", 3, s)
+            tool_tab(mut v, "nav-ratio", "▭ Rasio", 4, s)
+            tool_tab(mut v, "nav-export", "⬆ Ekspor", 5, s)
+            v.text("nav-note", "File tetap di perangkat kamu.", ink)
+        }
+        v.col("editor-main", ui.Box { gap: 8.0 }) { mut v =>
         v.row("topbar", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             ui.kit.button(mut v, "home", "✂ BloodCut", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .GoHome)
             v.text("menu", "Menu", ink)
@@ -944,14 +1035,6 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
             v.text("project", "Proyek 1", ink)
             ui.kit.button(mut v, "dry-top", "Dry-run", ui.kit.ButtonStyle { kind: .Ghost }, .Light, .DryRun)
             ui.kit.button(mut v, "export-top", "Ekspor", ui.kit.ButtonStyle { kind: .Primary }, .Light, .Edit)
-        }
-        v.row("toolbar", ui.Box { gap: 6.0, style: panel }) { mut v =>
-            tool_tab(mut v, "t-media", "▣ Media", 0, s)
-            tool_tab(mut v, "t-audio", "♪ Audio", 2, s)
-            tool_tab(mut v, "t-text", "T Teks", 1, s)
-            tool_tab(mut v, "t-filter", "✦ Filter", 3, s)
-            tool_tab(mut v, "t-ratio", "▭ Rasio", 4, s)
-            tool_tab(mut v, "t-export", "⬆ Ekspor", 5, s)
         }
         v.row("main", ui.Box { gap: 8.0, h: .Fill }) { mut v =>
             v.scroll("panel", ui.Box { w: .Fixed(330.0), h: .Fill, style: panel }) { mut v =>
@@ -973,15 +1056,40 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
             }
             v.col("stage", ui.Box { gap: 8.0, style: stage_bg }) { mut v =>
                 v.text("stage-h", "Pemutar", ink)
-                v.col("preview", ui.Box { h: .Fixed(360.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
-                    v.canvas("stage-canvas", ui.Size { w: 420.0, h: 236.0 }, |mut c, _t| {
-                        let teal = ui.Color.srgb(13, 148, 136, 1.0)
-                        let sky = ui.Color.srgb(186, 230, 253, 1.0)
-                        let cream = ui.Color.srgb(255, 255, 255, 1.0)
-                        c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), teal, sky, teal, 0)
-                        c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), ui.canvas.Pt.new(0.0, 0.0), teal, teal, sky, 0)
-                        c.tri_solid(ui.canvas.Pt.new(188.0, 82.0), ui.canvas.Pt.new(188.0, 154.0), ui.canvas.Pt.new(252.0, 118.0), cream, 0)
-                    })
+                v.col("preview", ui.Box { h: .Fixed(380.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                    if s.preview.is_empty() {
+                        v.canvas("stage-canvas", ui.Size { w: 420.0, h: 236.0 }, |mut c, _t| {
+                            let teal = ui.Color.srgb(13, 148, 136, 1.0)
+                            let sky = ui.Color.srgb(186, 230, 253, 1.0)
+                            let cream = ui.Color.srgb(255, 255, 255, 1.0)
+                            c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), teal, sky, teal, 0)
+                            c.tri(ui.canvas.Pt.new(0.0, 236.0), ui.canvas.Pt.new(420.0, 0.0), ui.canvas.Pt.new(0.0, 0.0), teal, teal, sky, 0)
+                            c.tri_solid(ui.canvas.Pt.new(188.0, 82.0), ui.canvas.Pt.new(188.0, 154.0), ui.canvas.Pt.new(252.0, 118.0), cream, 0)
+                        })
+                    } else {
+                        let pixels = s.preview.clone()
+                        let pw = s.preview_w
+                        let ph = s.preview_h
+                        let disp_h: f32 = 300.0
+                        let disp_w = disp_h * pw.to_f32() / ph.to_f32()
+                        let cell_w = disp_w / pw.to_f32()
+                        let cell_h = disp_h / ph.to_f32()
+                        v.col("preview-rows", ui.Box { gap: 0.0 }) { mut v =>
+                            for y in 0..ph {
+                                v.col_ix(y, ui.Box { gap: 0.0 }) { mut v =>
+                                    v.canvas("row", ui.Size { w: disp_w, h: cell_h }, |mut c, _t| {
+                                        for x in 0..pw {
+                                            let packed = pixels[y * pw + x]
+                                            let ink_c = ui.Color.srgb((packed / 65536).to_u8(), ((packed / 256) % 256).to_u8(), (packed % 256).to_u8(), 1.0)
+                                            let x0 = x.to_f32() * cell_w
+                                            c.tri_solid(ui.canvas.Pt.new(x0, 0.0), ui.canvas.Pt.new(x0 + cell_w + 0.5, 0.0), ui.canvas.Pt.new(x0 + cell_w + 0.5, cell_h + 0.5), ink_c, 0)
+                                            c.tri_solid(ui.canvas.Pt.new(x0, 0.0), ui.canvas.Pt.new(x0 + cell_w + 0.5, cell_h + 0.5), ui.canvas.Pt.new(x0, cell_h + 0.5), ink_c, 0)
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
                     if s.clips.is_empty() {
                         v.text("p-empty", "Tambah klip untuk mulai mengedit.", ink)
                     } else {
@@ -1012,7 +1120,6 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
                     ui.kit.slider(mut v, "seek", "Playhead", s.playhead.to_f32(), ui.kit.SliderSpec { min: 0.0, max: if total_len(s) > 1.0 { total_len(s).to_f32() } else { 1.0 }, step: 0.1, width: 300.0 }, .Light, |val| .Seek { value: val })
                     v.text("canvas-ratio", "Kanvas ${frame_name(s.frame)}", ink)
                 }
-                v.text("preview-cmd", preview(s), ink)
                 if !s.log.is_empty() {
                     v.text("log", s.log, ink)
                 }
@@ -1089,6 +1196,7 @@ pub fn draw_editor(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        }
     }
 }
 
@@ -1153,6 +1261,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
         if r.ok {
             state.clips[0].dur = parse_probe_dur(r.text)
         }
+        extract_preview(mut state)
     }
     let code = provide { ui.WindowHost, std.sys.Host } {
         ui.app.run("BloodCut", 1280.0, 820.0, state, draw, |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))

@@ -41,8 +41,8 @@ preview dengan playhead (Putar/Jeda/seek), dan **timeline** tiga track
 
 GUI menjalankan engine `bloodcut` yang sama (dicari dari `BLOODCUT_BIN`,
 `/usr/lib/bloodcut/bloodcut`, `./bloodcut`, `~/.local/bin/bloodcut`, PATH),
-jadi hasil GUI dan CLI identik. Preview masih kanvas + playhead, belum
-memutar frame video asli; selama encode jendela bisa membeku.
+jadi hasil GUI dan CLI identik. Preview menampilkan frame asli di playhead (diambil FFmpeg,
+memperbarui saat seek/putar/ganti klip/rasio); belum memutar audio preview; selama encode jendela bisa membeku.
 
 ```bash
 ./bloodcut-gui                 # editor
@@ -53,7 +53,7 @@ memutar frame video asli; selama encode jendela bisa membeku.
 ### Paket Arch Linux (.pkg.tar.zst)
 
 ```bash
-sudo pacman -U bloodcut-0.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U bloodcut-0.2.2-1-x86_64.pkg.tar.zst
 bloodcut-gui
 ```
 
@@ -142,7 +142,7 @@ FreeType/Fontconfig di Linux.
 - Belum ada: pelacakan wajah untuk crop vertikal (crop tengah/`--bars`
   saja), caption otomatis dari suara (Whisper), tone-map HDR bt2020→SDR
   (sumber HDR diperingatkan, belum diperbaiki), ducking musik otomatis
-  (volume tetap), dan audio di `grid`. GUI belum memutar frame video asli di preview (kanvas + playhead),
+  (volume tetap), dan audio di `grid`. GUI preview frame asli beresolusi kecil dan tanpa audio preview,
   belum drag-trim di timeline (trim lewat field), dan belum ada template/
   efek/stiker seperti CapCut.
 - `reverse` memuat seluruh klip ke memori — untuk klip pendek.
