@@ -1,5 +1,6 @@
 #!/bin/sh
 # Rakit paket Arch .pkg.tar.zst dari binary yang sudah dibangun (./build.sh).
+umask 022
 # wgpu-native dibundel di /usr/lib/bloodcut karena tidak ada di repo resmi Arch.
 set -eu
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -68,5 +69,6 @@ for path in sorted(stage.rglob("*")):
 PY
 mkdir -p "$root/dist"
 out="$root/dist/bloodcut-$version-$pkgrel-x86_64.pkg.tar.zst"
+find "$stage" -type d -exec chmod 755 {} +
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$stage" .PKGINFO .MTREE usr | zstd -q -f -19 -o "$out"
 echo "$out"

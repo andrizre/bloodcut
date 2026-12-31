@@ -53,7 +53,7 @@ memperbarui saat seek/putar/ganti klip/rasio); belum memutar audio preview; sela
 ### Paket Arch Linux (.pkg.tar.zst)
 
 ```bash
-sudo pacman -U bloodcut-0.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U bloodcut-0.2.3-2-x86_64.pkg.tar.zst
 bloodcut-gui
 ```
 
